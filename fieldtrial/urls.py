@@ -22,6 +22,9 @@ urlpatterns = [
     # get one field trial json
     path('ajax/get_fieldtrial/', views.search_fieldtrial),
 
+    # natural language chatbot: GET for the page, POST for questions
+    path('chat/', views.chat, name='chat'),
+
     # get one field trial page /fieldtrial/fieldtrial_id
     re_path(r'(?P<fieldtrial_id>[A-z0-9-\w%]+)$', views.single_fieldtrial)
 

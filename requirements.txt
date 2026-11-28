@@ -30,3 +30,5 @@ tenacity==8.5.0
 typing_extensions==4.12.2
 tzdata==2024.1
 urllib3==2.2.2
+anthropic==2.14.0
+# openai  # optional: only needed when CHATBOT["PROVIDER"] is "openai" (OpenAI, Ollama, vLLM, LM Studio...)

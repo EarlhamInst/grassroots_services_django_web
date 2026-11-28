@@ -1,0 +1,219 @@
+/* Grassroots field trial chatbot: shared message styles, full page and popup */
+
+.gr-chat-log {
+    overflow-y: auto;
+    padding: 12px;
+    background: #fafafa;
+}
+
+.gr-chat-msg {
+    margin-bottom: 12px;
+    max-width: 92%;
+    padding: 8px 12px;
+    border-radius: 8px;
+    overflow-x: auto;
+    font-size: 0.95rem;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.gr-chat-msg.user {
+    margin-left: auto;
+    background: #2c3e50;
+    color: #fff;
+    white-space: pre-wrap;
+}
+
+.gr-chat-msg.assistant {
+    background: #fff;
+    border: 1px solid #e3e3e3;
+}
+
+.gr-chat-msg.pending {
+    color: #6c757d;
+    font-style: italic;
+}
+
+.gr-chat-msg.error {
+    background: #fdecea;
+    border: 1px solid #f5c2c0;
+    color: #842029;
+}
+
+.gr-chat-msg.assistant table {
+    border-collapse: collapse;
+    margin: 6px 0;
+    font-size: 0.85rem;
+}
+
+.gr-chat-msg.assistant th,
+.gr-chat-msg.assistant td {
+    border: 1px solid #ccc;
+    padding: 2px 6px;
+    overflow-wrap: normal;   /* wrap at spaces only; wide tables scroll inside the message */
+}
+
+.gr-chat-msg.assistant th {
+    white-space: nowrap;
+}
+
+.gr-chat-msg.assistant p:last-child,
+.gr-chat-msg.assistant ul:last-child,
+.gr-chat-msg.assistant ol:last-child {
+    margin-bottom: 0;
+}
+
+.gr-chat-examples button {
+    margin: 0 6px 6px 0;
+    text-align: left;
+}
+
+.gr-chat-form {
+    display: flex;
+    gap: 8px;
+}
+
+.gr-chat-form textarea {
+    resize: none;
+}
+
+/* Full page (/fieldtrial/chat/) */
+
+.gr-chat-page .gr-chat-log {
+    min-height: 300px;
+    max-height: 60vh;
+    border: 1px solid #dee2e6;
+    border-radius: 6px;
+    padding: 16px;
+}
+
+/* Popup (bottom right corner) */
+
+.gr-chat-popup {
+    position: fixed;
+    right: 20px;
+    bottom: 20px;
+    z-index: 5000;   /* above Leaflet maps (<= 1000), below Bootstrap modals */
+}
+
+.gr-chat-launcher {
+    width: 60px;
+    height: 60px;
+    border-radius: 50%;
+    border: none;
+    background: #2c3e50;
+    color: #fff;
+    font-size: 24px;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-left: auto;
+    cursor: pointer;
+}
+
+.gr-chat-launcher:hover,
+.gr-chat-launcher:focus-visible {
+    background: #1a252f;
+}
+
+.gr-chat-launcher .gr-chat-icon-close,
+.gr-chat-popup.open .gr-chat-launcher .gr-chat-icon-open {
+    display: none;
+}
+
+.gr-chat-popup.open .gr-chat-launcher .gr-chat-icon-close {
+    display: inline;
+}
+
+.gr-chat-panel {
+    position: absolute;
+    right: 0;
+    bottom: 72px;
+    width: 400px;
+    height: 580px;
+    max-height: calc(100vh - 110px);
+    background: #fff;
+    border-radius: 10px;
+    box-shadow: 0 8px 30px rgba(0, 0, 0, 0.25);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.gr-chat-panel[hidden] {
+    display: none;
+}
+
+.gr-chat-panel-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    background: #2c3e50;
+    color: #fff;
+}
+
+.gr-chat-panel-header h5 {
+    flex: 1;
+    margin: 0;
+    font-size: 1rem;
+    color: #fff;
+    text-transform: none;
+    letter-spacing: normal;
+}
+
+.gr-chat-panel-header button,
+.gr-chat-panel-header a {
+    background: none;
+    border: none;
+    color: #fff;
+    opacity: 0.85;
+    padding: 2px 4px;
+    font-size: 0.95rem;
+}
+
+.gr-chat-panel-header button:hover,
+.gr-chat-panel-header a:hover {
+    opacity: 1;
+    color: #fff;
+}
+
+.gr-chat-panel .gr-chat-log {
+    flex: 1;
+}
+
+.gr-chat-panel .gr-chat-examples {
+    padding: 0 12px 6px;
+    background: #fafafa;
+}
+
+.gr-chat-panel .gr-chat-examples p {
+    font-size: 0.85rem;
+    color: #6c757d;
+    margin: 0 0 6px;
+}
+
+.gr-chat-panel .gr-chat-form {
+    padding: 10px;
+    border-top: 1px solid #e3e3e3;
+}
+
+.gr-chat-panel .gr-chat-disclaimer {
+    font-size: 0.75rem;
+    color: #6c757d;
+    padding: 0 10px 8px;
+    margin: 0;
+}
+
+@media (max-width: 480px) {
+    .gr-chat-popup {
+        right: 16px;
+        bottom: 16px;
+    }
+
+    .gr-chat-panel {
+        width: calc(100vw - 32px);
+        height: calc(100vh - 110px);
+    }
+}
