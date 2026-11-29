@@ -10,6 +10,7 @@ Nothing in here depends on the Claude API, so the same functions can be reused
 by other front ends (e.g. an MCP server).
 '''
 
+import difflib
 import json
 import re
 import statistics
@@ -35,6 +36,16 @@ class ChatDataError(Exception):
 
 def study_path(study_id):
     return f"/fieldtrial/study/{study_id}"
+
+
+def study_plots_path(study_id):
+    '''The page showing a study's plot layout.'''
+    return f"/fieldtrial/plots/{study_id}"
+
+
+def plot_path(study_id, plot_id):
+    '''The page for one plot (its details and images).'''
+    return f"/fieldtrial/plots/{study_id}/{plot_id}/images"
 
 
 def _oid(obj):
@@ -604,6 +615,9 @@ def plot_data(study, phenotypes=None, accession=None, treatment=None, limit=50):
             continue
         if variables:
             rec["observations"] = {v: rec["observations"][v] for v in variables if v in rec["observations"]}
+        if rec["plot_id"]:
+            label = f"Plot {rec['study_index']}" if rec.get("study_index") is not None else "Plot"
+            rec["link"] = f"[{label}]({plot_path(study_id, rec['plot_id'])})"
         rec = {k: v for k, v in rec.items() if v not in (None, [], {})}
         matched.append(rec)
 
@@ -649,6 +663,41 @@ def plot_data(study, phenotypes=None, accession=None, treatment=None, limit=50):
     elif len(plots) < len(matched):
         result["note"] = ("Only some matching plots were returned. Narrow the request with the phenotypes, "
                           "accession or treatment filters, or use a phenotype summary for averages and rankings.")
+    return result
+
+
+def match_plots(study, text):
+    """Plots whose accession contains text (case-insensitive), the same rule as the search box
+    on the study's plots page. Discarded plots match the text "discard", as they do there."""
+    study_id, study, note = _load_study(study)
+    query = (text or "").strip().lower()
+    accessions, matched = {}, 0
+    for plot in study.get("plots") or []:
+        for row in plot.get("rows") or []:
+            accession = "discard" if row.get("discard") else (row.get("material") or {}).get("accession")
+            if accession and query in str(accession).lower():
+                matched += 1
+                accessions[accession] = accessions.get(accession, 0) + 1
+                break
+    result = {
+        "study_id": study_id,
+        "search_text": text,
+        "highlighted_plots": matched,
+        "matching_accessions": [{"accession": a, "plots": n}
+                                for a, n in sorted(accessions.items(), key=lambda x: (-x[1], x[0]))[:20]],
+    }
+    if len(accessions) > 20:
+        result["note"] = f"{len(accessions)} accessions match; only the 20 with the most plots are listed."
+    if not matched:
+        names = {str((row.get("material") or {}).get("accession"))
+                 for plot in study.get("plots") or [] for row in plot.get("rows") or []
+                 if (row.get("material") or {}).get("accession")}
+        close = difflib.get_close_matches(query, {n.lower(): n for n in names}, n=8, cutoff=0.6)
+        lookup = {n.lower(): n for n in names}
+        result["note"] = (f"No plot in this study has an accession containing '{text}', so nothing was "
+                          "highlighted." + (f" Similar accessions: {', '.join(lookup[c] for c in close)}." if close else ""))
+    if note:
+        result["note_about_study"] = note
     return result
 
 

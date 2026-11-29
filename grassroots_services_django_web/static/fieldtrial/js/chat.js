@@ -9,8 +9,15 @@
  *   data-study                 id of the study the page shows; otherwise taken from
  *                              /fieldtrial/study/<id> and /fieldtrial/plots/<id>... URLs,
  *                              so the assistant knows what "this study" means
+ *   data-page-view             kind of study page, e.g. "plots"; otherwise "plots" on a
+ *                              /fieldtrial/plots/<id> page with a #searchPlotsInput box.
+ *                              On a plots page the assistant can highlight plots by typing
+ *                              into that search box for the user ("page_action" events).
  *   .gr-chat-examples button   example questions (asked when clicked)
  *   .gr-chat-clear             starts a new conversation
+ *   a.gr-chat-fullpage         opens the full chat page in a new tab, taking the conversation,
+ *                              question history, unsent text and current study with it
+ *   .gr-chat-context           (full page) says which study "this study" refers to
  *
  * The conversation is kept in sessionStorage so it survives page navigation
  * and is shared between the popup and the full chat page.
@@ -24,6 +31,61 @@
     var STORAGE_KEY = "grassroots-fieldtrial-chat";
     var ASKED_KEY = "grassroots-fieldtrial-chat-asked";
     var MAX_ASKED = 50;
+    var STUDY_KEY = "grassroots-fieldtrial-chat-study";        // full page: study handed over by the popup
+    var HANDOFF_PREFIX = "grassroots-fieldtrial-chat-handoff:";
+    var HANDOFF_MAX_AGE = 5 * 60 * 1000;
+
+    function sessionGet(key) {
+        try { return window.sessionStorage.getItem(key); } catch (e) { return null; }
+    }
+
+    function sessionSet(key, value) {
+        try { window.sessionStorage.setItem(key, value); } catch (e) { /* storage unavailable */ }
+    }
+
+    /*
+     * A new tab does not get this tab's sessionStorage, so "open in a full page" leaves the
+     * popup's state in localStorage under a one-time key named in the new page's URL.
+     * The full page takes it (and deletes it) before reading its own sessionStorage.
+     */
+    function saveHandoff(state) {
+        try {
+            var key = Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+            state.created = Date.now();
+            window.localStorage.setItem(HANDOFF_PREFIX + key, JSON.stringify(state));
+            return key;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function takeHandoff() {
+        var state = null;
+        try {
+            var url = new URL(window.location.href);
+            var key = url.searchParams.get("handoff");
+            // tidy up any handoffs that were never collected
+            for (var i = window.localStorage.length - 1; i >= 0; i--) {
+                var name = window.localStorage.key(i);
+                if (name && name.indexOf(HANDOFF_PREFIX) === 0 && name !== HANDOFF_PREFIX + key) {
+                    var old = JSON.parse(window.localStorage.getItem(name) || "{}");
+                    if (!(Date.now() - old.created < HANDOFF_MAX_AGE)) window.localStorage.removeItem(name);
+                }
+            }
+            if (!key) return null;
+            state = JSON.parse(window.localStorage.getItem(HANDOFF_PREFIX + key) || "null");
+            window.localStorage.removeItem(HANDOFF_PREFIX + key);
+            url.searchParams.delete("handoff");
+            window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+        } catch (e) {
+            return null;
+        }
+        if (!state || !(Date.now() - state.created < HANDOFF_MAX_AGE)) return null;
+        if (Array.isArray(state.messages)) sessionSet(STORAGE_KEY, JSON.stringify(state.messages));
+        if (Array.isArray(state.asked)) sessionSet(ASKED_KEY, JSON.stringify(state.asked.slice(-MAX_ASKED)));
+        if (typeof state.study === "string" && /^[0-9a-fA-F]{24}$/.test(state.study)) sessionSet(STUDY_KEY, state.study);
+        return state;
+    }
 
     /* Questions asked so far, oldest first; kept when a new conversation is started */
     function loadAsked() {
@@ -62,12 +124,38 @@
     function pageStudy(root) {
         if (root.dataset.study) return root.dataset.study;
         var m = window.location.pathname.match(/\/fieldtrial\/(?:study|plots)\/([0-9a-fA-F]{24})(?:[\/?#]|$)/);
-        return m ? m[1] : null;
+        if (m) return m[1];
+        // the full chat page keeps the study it was opened from
+        return root.hasAttribute("data-gr-chat") ? sessionGet(STUDY_KEY) : null;
+    }
+
+    /* The kind of study page, which lets the assistant act on it */
+    function pageView(root) {
+        if (root.dataset.pageView) return root.dataset.pageView;
+        if (/\/fieldtrial\/plots\/[0-9a-fA-F]{24}\/?$/.test(window.location.pathname)
+                && document.getElementById("searchPlotsInput")) {
+            return "plots";
+        }
+        return null;
+    }
+
+    /* Carry out something the assistant asked the page to do */
+    function pageAction(event) {
+        if (event.action === "search_plots") {
+            // the same as typing into the plots page's search box, whose keyup handler highlights the plots
+            var box = document.getElementById("searchPlotsInput");
+            if (!box) return;
+            box.value = event.text || "";
+            box.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true }));
+            var layout = document.getElementById("plot") || document.getElementById("plots");
+            if (layout && event.text) layout.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
     }
 
     function init(root) {
         if (!root || root.dataset.grChatReady) return;
         root.dataset.grChatReady = "1";
+        var handoff = root.hasAttribute("data-gr-chat") ? takeHandoff() : null;
 
         var log = root.querySelector(".gr-chat-log");
         var form = root.querySelector(".gr-chat-form");
@@ -77,6 +165,13 @@
         var endpoint = root.dataset.endpoint;
         var csrf = root.dataset.csrf;
         var study = pageStudy(root);
+        var view = study ? pageView(root) : null;
+        var context = root.querySelector(".gr-chat-context");
+        if (context && study) {
+            context.innerHTML = 'Questions about &ldquo;this study&rdquo; refer to <a href="/fieldtrial/study/'
+                + study + '">the study you were viewing</a>.';
+            context.hidden = false;
+        }
         var messages = loadHistory();
         var busy = false;
         var recall = null;   // while stepping through earlier questions: {list, index, draft}
@@ -227,6 +322,13 @@
             updateExamples();
         }
 
+        function requestBody() {
+            var body = { messages: messages };
+            if (study) body.page_study = study;
+            if (view) body.page_view = view;
+            return body;
+        }
+
         function ask(question) {
             question = (question || "").trim();
             if (!question || busy) return;
@@ -251,7 +353,7 @@
             fetch(endpoint, {
                 method: "POST",
                 headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
-                body: JSON.stringify(study ? { messages: messages, page_study: study } : { messages: messages })
+                body: JSON.stringify(requestBody())
             }).then(function (res) {
                 var type = res.headers.get("Content-Type") || "";
                 if (!res.ok || type.indexOf("ndjson") === -1 || !res.body) {
@@ -267,6 +369,8 @@
                         pending.thinking();
                     } else if (event.type === "text") {
                         pending.text(event.text);
+                    } else if (event.type === "page_action") {
+                        pageAction(event);
                     } else if (event.type === "discard") {
                         pending.discard();
                     } else if (event.type === "done") {
@@ -354,6 +458,23 @@
             });
         });
 
+        root.querySelectorAll("a.gr-chat-fullpage").forEach(function (a) {
+            a.addEventListener("click", function (e) {
+                var key = saveHandoff({
+                    messages: messages,     // finished turns only; an answer still being written is left behind
+                    asked: loadAsked(),
+                    draft: input.value,
+                    study: study
+                });
+                if (!key) return;          // no localStorage: just open the page
+                e.preventDefault();
+                var url = new URL(a.href, window.location.href);
+                url.searchParams.set("handoff", key);
+                window.open(url.toString(), "_blank", "noopener");
+            });
+        });
+
+        if (handoff && typeof handoff.draft === "string") input.value = handoff.draft;
         renderAll();
         return { ask: ask, focus: function () { input.focus(); } };
     }
