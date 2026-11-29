@@ -72,3 +72,21 @@ python manage.py runserver 8000
 ```
 
 So by browsing to *http://localhost:<PORT\>*, or in the example above *http://localhost:8000*. you can access the application.
+
+
+# Releasing
+
+**Release this server's `master` together with the field app** ([grassroots_mobile_app](https://github.com/EarlhamInst/grassroots_mobile_app)). The server refuses photo uploads and plot limit updates through */photo_receiver/* unless the app sends one of the keys in `PHOTO_RECEIVER_API_KEYS`, and the app's release builds must be given that key:
+
+```
+flutter build apk --dart-define=PHOTO_RECEIVER_API_KEY=<key>
+flutter build ios --dart-define=PHOTO_RECEIVER_API_KEY=<key>
+```
+
+where `<key>` is one of the keys in `PHOTO_RECEIVER_API_KEYS` in this server's `custom_settings.py`. To release:
+
+1. Add the key to `PHOTO_RECEIVER_API_KEYS` on the server.
+2. Build and release the app with that key.
+3. Deploy this server's `master`.
+
+Older app versions don't send a key, so their uploads will fail once the new server is deployed. To change the key later, add the new key to `PHOTO_RECEIVER_API_KEYS` alongside the old one, release the app with the new key, then remove the old key.
