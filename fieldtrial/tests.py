@@ -143,17 +143,17 @@ class PageStudyTests(SimpleTestCase):
         from . import chatbot
         calls = []
 
-        def fake_stream(history, page_study=None):
-            calls.append(page_study)
+        def fake_stream(history, page_study=None, page_view=None):
+            calls.append((page_study, page_view))
             yield {"type": "done", "reply": "ok"}
 
         body = {"messages": [{"role": "user", "content": "What was measured in this study?"}],
-                "page_study": self.STUDY_ID}
+                "page_study": self.STUDY_ID, "page_view": "plots"}
         with mock.patch.object(chatbot, "stream", fake_stream), \
                 mock.patch.object(chatbot, "get_config", return_value={"RATE_LIMIT_PER_HOUR": 0}):
             response = self.client.post("/fieldtrial/chat/", json.dumps(body), content_type="application/json")
             b"".join(response.streaming_content)
-        self.assertEqual(calls, [self.STUDY_ID])
+        self.assertEqual(calls, [(self.STUDY_ID, "plots")])
 
 
 class ToolResultWordingTests(SimpleTestCase):
@@ -179,7 +179,9 @@ class AnswerToolNameTests(SimpleTestCase):
 
     def test_every_tool_has_plain_words(self):
         from .chatbot import _TOOL_WORDS
-        self.assertTrue({t["name"] for t in TOOLS} <= set(_TOOL_WORDS))
+        from .chat_tools import PAGE_TOOLS
+        names = {t["name"] for t in TOOLS} | {t["name"] for tools in PAGE_TOOLS.values() for t in tools}
+        self.assertTrue(names <= set(_TOOL_WORDS))
 
     def test_tool_names_are_replaced(self):
         from .chatbot import remove_tool_names
@@ -245,3 +247,102 @@ class GenericVariableFilterTests(SimpleTestCase):
                 result = chat_data.list_measured_variables(words)
                 self.assertIsNone(result["filter"])
                 self.assertEqual(result["total_matches"], 2)
+
+
+class HighlightPlotsTests(SimpleTestCase):
+    '''On a plots page the assistant can highlight plots, like typing in the page's search box.'''
+
+    STUDY_ID = "6aede113a2504b4db903cc24"
+    STUDY = {"so:name": "Plots study", "plots": [
+        {"rows": [{"material": {"accession": "Champion"}}]},
+        {"rows": [{"material": {"accession": "CHAMPION"}}]},
+        {"rows": [{"material": {"accession": "Paragon"}}]},
+        {"rows": [{"discard": True}]},
+    ]}
+
+    def _patch(self):
+        from . import chat_data
+        return mock.patch.object(chat_data, "_load_study", return_value=(self.STUDY_ID, self.STUDY, None))
+
+    def test_matches_like_the_search_box(self):
+        from .chat_tools import run_page_tool
+        with self._patch():
+            content, is_error, action = run_page_tool("highlight_plots", {"accession": "champ"}, self.STUDY_ID, "plots")
+        result = json.loads(content)
+        self.assertFalse(is_error)
+        self.assertEqual(result["highlighted_plots"], 2)
+        self.assertEqual(action, {"type": "page_action", "action": "search_plots", "text": "champ"})
+
+    def test_no_match_highlights_nothing(self):
+        from .chat_tools import run_page_tool
+        with self._patch():
+            content, is_error, action = run_page_tool("highlight_plots", {"accession": "Paragn"}, self.STUDY_ID, "plots")
+        result = json.loads(content)
+        self.assertEqual(result["highlighted_plots"], 0)
+        self.assertIn("Paragon", result["note"])
+        self.assertIsNone(action)
+
+    def test_clearing(self):
+        from .chat_tools import run_page_tool
+        content, is_error, action = run_page_tool("highlight_plots", {}, self.STUDY_ID, "plots")
+        self.assertFalse(is_error)
+        self.assertEqual(action["text"], "")
+
+    def test_only_offered_on_a_plots_page(self):
+        from .chat_tools import run_page_tool, tools_for
+        self.assertNotIn("highlight_plots", [t["name"] for t in tools_for(None)])
+        self.assertIn("highlight_plots", [t["name"] for t in tools_for("plots")])
+        for study_id, view in ((self.STUDY_ID, None), (None, "plots")):
+            _, is_error, action = run_page_tool("highlight_plots", {"accession": "x"}, study_id, view)
+            self.assertTrue(is_error)
+            self.assertIsNone(action)
+
+    def test_prompt_mentions_highlighting_only_on_plots_pages(self):
+        from .chatbot import system_prompt
+        self.assertIn("highlight_plots", system_prompt(self.STUDY_ID, "plots"))
+        self.assertNotIn("highlight_plots", system_prompt(self.STUDY_ID))
+        self.assertNotIn("highlight_plots", system_prompt(None, "plots"))
+
+
+class PlotLinkTests(SimpleTestCase):
+    '''Plot links in answers must point at plots the tools returned.'''
+
+    STUDY = "6aede113a2504b4db903cc24"
+    PLOT = "6aede3082b42a58e750b0458"
+    OTHER = "0123456789abcdef01234567"
+
+    def _checker(self):
+        from .chatbot import StudyLinkChecker
+        checker = StudyLinkChecker()
+        checker.add_tool_result(json.dumps({"study_id": self.STUDY, "plots": [
+            {"plot_id": self.PLOT, "link": f"[Plot 5](/fieldtrial/plots/{self.STUDY}/{self.PLOT}/images)"}]}))
+        return checker
+
+    def test_correct_plot_link_is_kept(self):
+        reply = f"See [Plot 5](/fieldtrial/plots/{self.STUDY}/{self.PLOT}/images)."
+        self.assertEqual(self._checker().check(reply), reply)
+
+    def test_made_up_plot_link_is_repaired(self):
+        fixed = self._checker().check(f"[{self.PLOT}](/fieldtrial/plot/{self.PLOT})")
+        self.assertEqual(fixed, f"[{self.PLOT}](/fieldtrial/plots/{self.STUDY}/{self.PLOT}/images)")
+        fixed = self._checker().check(f"at http://localhost:8000/fieldtrial/plots/{self.PLOT}")
+        self.assertEqual(fixed, f"at /fieldtrial/plots/{self.STUDY}/{self.PLOT}/images")
+
+    def test_unknown_plot_link_is_removed(self):
+        fixed = self._checker().check(f"See [Plot 9](/fieldtrial/plot/{self.OTHER}).")
+        self.assertTrue(fixed.startswith("See Plot 9."))
+        self.assertIn("Warning", fixed)
+        self.assertNotIn(self.OTHER, fixed.split("Warning")[0])
+
+    def test_study_plots_page_and_study_index_links_are_kept(self):
+        reply = (f"[layout](/fieldtrial/plots/{self.STUDY}) and "
+                 f"[Plot 856](/fieldtrial/plots/{self.STUDY}/856/images)")
+        self.assertEqual(self._checker().check(reply), reply)
+
+    def test_plot_data_gives_each_plot_a_link(self):
+        from . import chat_data
+        study = {"so:name": "S", "plots": [{"_id": {"$oid": self.PLOT}, "rows": [
+            {"study_index": 5, "material": {"accession": "Champion"}}]}]}
+        with mock.patch.object(chat_data, "_load_study", return_value=(self.STUDY, study, None)):
+            result = chat_data.plot_data(self.STUDY)
+        self.assertEqual(result["plots"][0]["link"], f"[Plot 5](/fieldtrial/plots/{self.STUDY}/{self.PLOT}/images)")

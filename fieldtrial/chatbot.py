@@ -22,11 +22,15 @@ show progress while the model works:
   {"type": "text", "text": "..."}                                 answer text as it is generated
   {"type": "discard"}                                             drop text streamed so far (the
                                                                   model went on to call a tool)
+  {"type": "page_action", ...}                                    something for the page to do,
+                                                                  e.g. highlight plots (see chat_tools.PAGE_TOOLS)
   {"type": "done", "reply": "..."}                                the complete answer
 
 Before the answer is sent, every study link in it is checked against the studies the
 tools returned (StudyLinkChecker): a link to an unknown study is repaired if its text is
 the name of a returned study, and otherwise removed, with a warning added to the answer.
+Plot links are checked the same way: a link that names a returned plot is pointed at that
+plot's page (/fieldtrial/plots/<study id>/<plot id>/images), and any other is removed.
 '''
 
 import json
@@ -36,8 +40,8 @@ from dataclasses import dataclass, field
 
 from django.conf import settings
 
-from .chat_data import study_path
-from .chat_tools import TOOLS, describe_call, run_tool
+from .chat_data import plot_path, study_path, study_plots_path
+from .chat_tools import PAGE_TOOLS, describe_call, run_page_tool, tools_for
 
 logger = logging.getLogger(__name__)
 
@@ -123,7 +127,8 @@ such as several matching studies, traits or treatment levels, pick the one that 
 Never reply that you will do something: do it, then answer.
 - When you mention a study, copy its "link" field from the tool result exactly: it is already a \
 Markdown link with the right name and id, e.g. [Study name](/fieldtrial/study/<id>). Never build \
-links yourself or reuse one study's link for another.
+links yourself or reuse one study's link for another. Plots in plot data have a "link" field too: \
+copy it exactly when you link to a plot, and never make up plot links.
 - Always give units for values and say how many plots/observations a number is based on.
 - Never calculate means, totals or other statistics yourself: quote the ones the tools return \
 (get_phenotype_summary groups, or summary_of_matching_plots from get_plot_data).
@@ -153,11 +158,31 @@ Grassroots, e.g. "which studies measured grain yield?". If earlier messages were
 study, "this study" still means the one on the current page ({study_id})."""
 
 
-def system_prompt(page_study=None):
-    '''The system prompt, plus a note about the study the user is looking at, if any.'''
-    if page_study and _OBJECT_ID_RE.fullmatch(page_study):
-        return SYSTEM_PROMPT + PAGE_STUDY_NOTE.format(study_id=page_study.lower())
-    return SYSTEM_PROMPT
+PAGE_VIEW_NOTES = {
+    "plots": """
+
+The page shows the plot layout of study {study_id}. When the user asks to show, find, highlight or \
+locate the plots of an accession (e.g. "show me the plots with Champion" or "where is Paragon?"), \
+call highlight_plots with the accession name: it highlights the matching plots on the page, just \
+like the page's search box. Then say how many plots were highlighted and for which accessions; if \
+none matched, say so and mention any similar accessions it returned. To remove the highlighting, \
+call it without an accession.""",
+}
+
+
+def page_context(page_study=None, page_view=None):
+    '''Return (study_id, page_view) with anything invalid dropped.'''
+    study_id = page_study.lower() if isinstance(page_study, str) and _OBJECT_ID_RE.fullmatch(page_study) else None
+    return study_id, (page_view if study_id and page_view in PAGE_TOOLS else None)
+
+
+def system_prompt(page_study=None, page_view=None):
+    '''The system prompt, plus notes about the study and page the user is looking at, if any.'''
+    study_id, page_view = page_context(page_study, page_view)
+    if not study_id:
+        return SYSTEM_PROMPT
+    return (SYSTEM_PROMPT + PAGE_STUDY_NOTE.format(study_id=study_id)
+            + PAGE_VIEW_NOTES.get(page_view, "").format(study_id=study_id))
 
 
 class ChatbotConfigError(Exception):
@@ -207,6 +232,11 @@ _STUDY_LINK_RE = re.compile(r"\[([^\]]*)\]\(\s*<?((?:https?://[^\s()<>]*?)?/fiel
 _STUDY_URL_RE = re.compile(r"(?:https?://[^\s()<>\[\]]*?)?/fieldtrial/study/([^\s()<>\[\]\"'`|*]*)")
 _OBJECT_ID_RE = re.compile(r"\b[0-9a-fA-F]{24}\b")
 _TOOL_LINK_RE = re.compile(r"^\[(.*)\]\(/fieldtrial/study/([0-9a-fA-F]{24})\)$", re.S)
+# A Markdown link to a plot page, or to a made-up one such as /fieldtrial/plot/<id>
+_PLOT_LINK_RE = re.compile(r"\[([^\]]*)\]\(\s*<?((?:https?://[^\s()<>]*?)?/fieldtrial/plots?/([^\s()<>]*))>?(?:\s+\"[^\"]*\")?\s*\)")
+# A bare plot page URL or path
+_PLOT_URL_RE = re.compile(r"(?:https?://[^\s()<>\[\]]*?)?/fieldtrial/plots?/([^\s()<>\[\]\"'`|*]*)")
+_PLOT_PATH_RE = re.compile(r"/fieldtrial/plots/([0-9a-fA-F]{24})/([0-9a-fA-F]{24})/images\b")
 
 
 def _link_name(text):
@@ -222,6 +252,7 @@ _TOOL_WORDS = {
     "get_phenotype_summary": "a phenotype summary",
     "get_plot_data": "the plot data",
     "summary_of_matching_plots": "the summary of the matching plots",
+    "highlight_plots": "plot highlighting",
 }
 _TOOL_NAME_RE = re.compile(r"`?\b(" + "|".join(_TOOL_WORDS) + r")\b(?:\(\))?`?")
 
@@ -238,6 +269,7 @@ class StudyLinkChecker:
     def __init__(self, history=()):
         self.ids = set()     # lower-case study (and other object) ids seen in real data
         self.names = {}      # normalised study name -> id, from the tools' "link" fields
+        self.plots = {}      # lower-case plot id -> its study's id, from the plots' "link" fields
         for message in history:
             self.add_text(message.get("content") or "")
 
@@ -246,12 +278,18 @@ class StudyLinkChecker:
         if not isinstance(text, str):
             return
         self.ids.update(i.lower() for i in _OBJECT_ID_RE.findall(text))
+        self._add_plot_paths(text)
         for m in _STUDY_LINK_RE.finditer(text):
             if _OBJECT_ID_RE.fullmatch(m.group(3) or ""):
                 self.names.setdefault(_link_name(m.group(1)), m.group(3).lower())
 
+    def _add_plot_paths(self, text):
+        for study_id, plot_id in _PLOT_PATH_RE.findall(text):
+            self.plots[plot_id.lower()] = study_id.lower()
+
     def add_tool_result(self, content):
         self.ids.update(i.lower() for i in _OBJECT_ID_RE.findall(content))
+        self._add_plot_paths(content)
         try:
             data = json.loads(content)
         except ValueError:
@@ -270,8 +308,63 @@ class StudyLinkChecker:
     def _known(self, study_id):
         return study_id.lower() in self.ids
 
+    def _plot_target(self, path, rest):
+        '''The right path for a plot link, or None if it is not a plot or study the tools returned.'''
+        plural = "/fieldtrial/plots/" in path
+        parts = [p.lower() for p in rest.split("/") if p]
+        if plural and len(parts) == 1 and self._known(parts[0]) and parts[0] not in self.plots:
+            return study_plots_path(parts[0])            # a study's plot layout page
+        if (plural and len(parts) == 3 and parts[2] == "images" and self._known(parts[0])
+                and parts[0] not in self.plots
+                and (self.plots.get(parts[1]) == parts[0] or parts[1].isdigit())):
+            return plot_path(parts[0], parts[1])         # a plot page (by plot id or study index)
+        for part in parts:                               # wrong form, but it names a real plot
+            if part in self.plots:
+                return plot_path(self.plots[part], part)
+        return None
+
+    def _check_plots(self, reply):
+        '''Repair links to plot pages, or remove them if they are not real plots.'''
+        removed = []
+
+        def fix_link(m):
+            text, path, rest = m.group(1), m.group(2), m.group(3)
+            target = self._plot_target(path, rest)
+            if target and path.endswith(target):
+                return m.group(0)
+            if target:
+                logger.warning("chatbot answer linked %r to %r; repaired to %r", text, path, target)
+                return f"[{text}]({target})"
+            logger.warning("chatbot answer linked %r to unknown plot page %r; removed", text, path)
+            removed.append(text.strip() or path)
+            return text
+
+        reply = _PLOT_LINK_RE.sub(fix_link, reply)
+
+        def fix_url(m):
+            target = self._plot_target(m.group(0), m.group(1))
+            if target and m.group(0).endswith(target):
+                return m.group(0)
+            if target:
+                return target
+            logger.warning("chatbot answer contained unknown plot URL %r; removed", m.group(0))
+            removed.append(m.group(0))
+            return "(link removed)"
+
+        parts = re.split(r"(\]\([^)]*\))", reply)
+        reply = "".join(part if i % 2 else _PLOT_URL_RE.sub(fix_url, part) for i, part in enumerate(parts))
+
+        if removed:
+            reply += ("\n\n> **Warning:** this answer linked to "
+                      + ("a plot page" if len(removed) == 1 else f"{len(removed)} plot pages")
+                      + " that Grassroots did not return, so the link"
+                      + ("s were" if len(removed) > 1 else " was") + " removed: "
+                      + "; ".join(dict.fromkeys(removed)) + ".")
+        return reply
+
     def check(self, reply):
-        '''Return the reply with links to unknown studies repaired or removed.'''
+        '''Return the reply with links to unknown studies and plots repaired or removed.'''
+        reply = self._check_plots(reply)
         removed = []
 
         def fix_link(m):
@@ -318,9 +411,13 @@ class Backend:
         self.config = config
 
     # --- implemented by subclasses -------------------------------------------------
-    def start(self, history, system):
-        '''Return the backend's conversation state for a new question.'''
+    def format_tools(self, tools):
+        '''Convert chat_tools definitions to the API's tool format.'''
         raise NotImplementedError
+
+    def start(self, history, system, tools):
+        '''Return the backend's conversation state for a new question.'''
+        return _Messages(history, system, self.format_tools(tools))
 
     def step(self, state, final=False):
         '''Generator: stream one model response, yielding events; return a StepResult.
@@ -335,8 +432,9 @@ class Backend:
         raise NotImplementedError
 
     # --- shared loop ----------------------------------------------------------------
-    def stream(self, history, page_study=None):
-        state = self.start(history, system_prompt(page_study))
+    def stream(self, history, page_study=None, page_view=None):
+        page_study, page_view = page_context(page_study, page_view)
+        state = self.start(history, system_prompt(page_study, page_view), tools_for(page_view))
         links = StudyLinkChecker(history)
         for _ in range(self.config["MAX_TOOL_ROUNDS"]):
             step = yield from self.step(state)
@@ -352,7 +450,9 @@ class Backend:
                 if call.args is None:
                     content, is_error = json.dumps({"error": "Tool arguments were not valid JSON"}), True
                 else:
-                    content, is_error = run_tool(call.name, call.args)
+                    content, is_error, action = run_page_tool(call.name, call.args, page_study, page_view)
+                    if action:
+                        yield action   # the browser carries it out, e.g. highlights plots
                 links.add_tool_result(content)   # errors can list real candidate studies too
                 results.append((call, content, is_error))
             self.add_tool_results(state, step, results)
@@ -372,11 +472,12 @@ class Backend:
 
 
 class _Messages(list):
-    '''The Anthropic API takes the system prompt separately from the messages.'''
+    '''A question's messages, plus the system prompt and tools it was asked with.'''
 
-    def __init__(self, messages, system):
+    def __init__(self, messages, system, tools):
         super().__init__(messages)
         self.system = system
+        self.tools = tools
 
 
 class AnthropicBackend(Backend):
@@ -390,25 +491,22 @@ class AnthropicBackend(Backend):
         if config["BASE_URL"]:
             kwargs["base_url"] = config["BASE_URL"]
         self.client = anthropic.Anthropic(**kwargs)
-        self.tools = [
-            {"name": t["name"], "description": t["description"], "input_schema": t["parameters"]}
-            for t in TOOLS
-        ]
         self.use_fallbacks = (
             config["FALLBACKS"]
             and not config["BASE_URL"]
             and config["MODEL"] in ANTHROPIC_FALLBACK_MODELS
         )
 
-    def start(self, history, system):
-        return _Messages(history, system)
+    def format_tools(self, tools):
+        return [{"name": t["name"], "description": t["description"], "input_schema": t["parameters"]}
+                for t in tools]
 
     def _stream(self, messages, final):
         params = {
             "model": self.config["MODEL"],
             "max_tokens": self.config["MAX_TOKENS"] or 16000,
             "system": messages.system,
-            "tools": self.tools,
+            "tools": messages.tools,
             "messages": messages,
         }
         if final:
@@ -477,18 +575,18 @@ class OpenAICompatibleBackend(Backend):
         if config["BASE_URL"]:
             kwargs["base_url"] = config["BASE_URL"]
         self.client = openai.OpenAI(**kwargs)
-        self.tools = [
-            {"type": "function", "function": {
-                "name": t["name"], "description": t["description"], "parameters": t["parameters"],
-            }}
-            for t in TOOLS
-        ]
 
-    def start(self, history, system):
-        return [{"role": "system", "content": system}] + list(history)
+    def format_tools(self, tools):
+        return [{"type": "function", "function": {
+            "name": t["name"], "description": t["description"], "parameters": t["parameters"],
+        }} for t in tools]
+
+    def start(self, history, system, tools):
+        return _Messages([{"role": "system", "content": system}] + list(history), system,
+                         self.format_tools(tools))
 
     def step(self, messages, final=False):
-        params = {"model": self.config["MODEL"], "messages": messages, "tools": self.tools, "stream": True}
+        params = {"model": self.config["MODEL"], "messages": messages, "tools": messages.tools, "stream": True}
         if final:
             params["tool_choice"] = "none"
         if self.config["MAX_TOKENS"]:
@@ -559,15 +657,15 @@ class OllamaBackend(Backend):
         self.url = base + "/api/chat"
         self.session = requests.Session()
         self.requests = requests
-        self.tools = [
-            {"type": "function", "function": {
-                "name": t["name"], "description": t["description"], "parameters": t["parameters"],
-            }}
-            for t in TOOLS
-        ]
 
-    def start(self, history, system):
-        return [{"role": "system", "content": system}] + list(history)
+    def format_tools(self, tools):
+        return [{"type": "function", "function": {
+            "name": t["name"], "description": t["description"], "parameters": t["parameters"],
+        }} for t in tools]
+
+    def start(self, history, system, tools):
+        return _Messages([{"role": "system", "content": system}] + list(history), system,
+                         self.format_tools(tools))
 
     def step(self, messages, final=False):
         payload = {
@@ -578,7 +676,7 @@ class OllamaBackend(Backend):
             "keep_alive": self.config["KEEP_ALIVE"],
         }
         if not final:
-            payload["tools"] = self.tools
+            payload["tools"] = messages.tools
         if self.config["THINK"] is not None:
             payload["think"] = bool(self.config["THINK"])
         if self.config["MAX_TOKENS"]:
@@ -655,14 +753,15 @@ def get_backend():
     return _backend
 
 
-def stream(history, page_study=None):
+def stream(history, page_study=None, page_view=None):
     '''
     history: list of {"role": "user"|"assistant", "content": str}, oldest first,
     ending with the user's new question. page_study: id of the study whose page the
-    user is on, so "this study" can refer to it (ignored unless it is a valid id).
+    user is on, so "this study" can refer to it (ignored unless it is a valid id). page_view:
+    the kind of study page, e.g. "plots", which adds tools that act on that page.
     Yields progress events (see module docstring), ending with {"type": "done", "reply": markdown}.
     '''
-    return get_backend().stream(history, page_study)
+    return get_backend().stream(history, page_study, page_view)
 
 
 def ask(history, page_study=None):

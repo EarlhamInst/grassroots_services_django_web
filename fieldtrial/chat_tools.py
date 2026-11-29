@@ -250,7 +250,54 @@ TOOLS = [
     },
 ]
 
-_BY_NAME = {t["name"]: t for t in TOOLS}
+# Tools that act on the web page the user is looking at, offered only on that kind of page.
+# page_handler(study_id, args) returns (result, page_action or None); the page action is sent
+# to the browser, which carries it out (see chat.js).
+PAGE_TOOLS = {
+    "plots": [
+        {
+            "name": "highlight_plots",
+            "description": (
+                "Highlight plots in the plot layout on the page the user is looking at, exactly as if "
+                "they had typed the text into the page's plot search box: every plot whose accession "
+                "contains the text (case-insensitive) is highlighted. Use it when the user asks to show, "
+                "find, highlight or locate plots of an accession, e.g. 'show me the plots with Champion' "
+                "or 'where is Paragon?'. Returns how many plots were highlighted and which accessions "
+                "matched. Call it with no accession to clear the highlighting."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "accession": {
+                        "type": "string",
+                        "description": 'Accession name or part of one, e.g. "Champion". Leave out to clear.',
+                    },
+                },
+                "required": [],
+                "additionalProperties": False,
+            },
+            "page_handler": lambda study_id, args: _highlight_plots(study_id, (args.get("accession") or "").strip()),
+            "progress": lambda args: (f"Highlighting plots with {_quoted(args['accession'])}"
+                                      if args.get("accession") else "Clearing the highlighted plots"),
+        },
+    ],
+}
+
+
+def _highlight_plots(study_id, text):
+    action = {"type": "page_action", "action": "search_plots", "text": text}
+    if not text:
+        return {"highlighting": "cleared"}, action
+    result = chat_data.match_plots(study_id, text)
+    return result, (action if result["highlighted_plots"] else None)
+
+
+def tools_for(page_view=None):
+    '''The tools the model can use, including those for the page the user is on.'''
+    return TOOLS + PAGE_TOOLS.get(page_view, [])
+
+
+_BY_NAME = {t["name"]: t for t in TOOLS + [t for tools in PAGE_TOOLS.values() for t in tools]}
 
 # Hard limit on any single tool result sent to the model (~7K tokens)
 MAX_RESULT_CHARS = 24000
@@ -311,3 +358,27 @@ def run_tool(name, args):
     except Exception as e:  # backend down, timeouts, unexpected data shapes
         logger.exception("chatbot tool %s failed", name)
         return json.dumps({"error": f"The Grassroots backend request failed: {e}"}), True
+
+
+def run_page_tool(name, args, study_id, page_view):
+    '''Run any tool for a question asked on a page: returns (result_json_string, is_error, page_action).
+    Page tools only run on their own kind of page, for the study that page shows.'''
+    tool = _BY_NAME.get(name)
+    if tool is None or "page_handler" not in tool:
+        content, is_error = run_tool(name, args)
+        return content, is_error, None
+    if not study_id or tool not in PAGE_TOOLS.get(page_view, []):
+        return json.dumps({"error": f"'{name}' can only be used on the page it belongs to"}), True, None
+    if not isinstance(args, dict):
+        return json.dumps({"error": "Tool arguments must be a JSON object"}), True, None
+    problem = _validate(tool, args)
+    if problem:
+        return json.dumps({"error": f"Invalid arguments for {name}: {problem}"}), True, None
+    try:
+        result, action = tool["page_handler"](study_id, args)
+        return json.dumps(result, default=str), False, action
+    except ChatDataError as e:
+        return json.dumps({"error": str(e)}), True, None
+    except Exception as e:
+        logger.exception("chatbot page tool %s failed", name)
+        return json.dumps({"error": f"The Grassroots backend request failed: {e}"}), True, None

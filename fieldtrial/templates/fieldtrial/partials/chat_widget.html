@@ -9,11 +9,11 @@
     <div class="gr-chat-panel" id="gr-chat-panel" role="dialog" aria-label="Ask about field trials" hidden
          data-endpoint="{% url 'chat' %}" data-csrf="{{ csrf_token }}">
         <div class="gr-chat-panel-header">
-            <h5><i class="fas fa-seedling"></i> Ask about field trials</h5>
+            <h5><i class="fas fa-seedling"></i> Ask Grassroots</h5>
             <button type="button" class="gr-chat-clear" title="Start a new conversation" aria-label="Start a new conversation">
                 <i class="fas fa-redo-alt"></i>
             </button>
-            <a href="{% url 'chat' %}" target="_blank" title="Open in a full page" aria-label="Open in a full page">
+            <a href="{% url 'chat' %}" class="gr-chat-fullpage" target="_blank" rel="noopener" title="Open in a full page" aria-label="Open in a full page">
                 <i class="fas fa-external-link-alt"></i>
             </a>
             <button type="button" class="gr-chat-close" title="Close" aria-label="Close">
@@ -24,7 +24,7 @@
         <div class="gr-chat-log" aria-live="polite"></div>
 
         <div class="gr-chat-examples">
-            <p>Ask a question about the field trial data, for example:</p>
+            <p>Ask a question about the data and services within Grassroots, for example:</p>
             <button class="btn btn-outline-secondary btn-sm" type="button">Which wheat studies looked at nitrogen?</button>
             <button class="btn btn-outline-secondary btn-sm" type="button">Which studies were carried out at Rothamsted in 2020?</button>
             <button class="btn btn-outline-secondary btn-sm" type="button">In WGIN Diversity Rothamsted 2020, which varieties had the highest grain yield at N200?</button>
