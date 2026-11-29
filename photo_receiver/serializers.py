@@ -1,98 +1,95 @@
-from rest_framework import serializers
-from PIL import Image
-from io import BytesIO
-from django.core.files.base import ContentFile
+import logging
 import os
-import pwd
-import grp
-from django.conf import settings
-from django.templatetags.static import static
+from io import BytesIO
 
 from django.conf import settings
-BASE_PATH = settings.MEDIA_ROOT
+from PIL import Image
+from rest_framework import serializers
 
-def set_apache_grassroots_ownership(path):
-    apache_user = null		
-    grassroots_group = null;
+from .security import is_safe_name, safe_path, set_apache_grassroots_ownership
 
-    try: 
-        apache_user = pwd.getpwnam(settings.USER)
-        grp.getgrnam(settings.GROUP)
-    except Exception as e:
-        print ("error getting user ".e)
+logger = logging.getLogger(__name__)
 
-    if apache_user != null and grassroots_user != null:
-        apache_uid = apache_user.pw_uid
-        grassroots_gid = grassroots_group.gr_gid
-        os.chown(path, apache_uid, grassroots_gid)
+# Only these formats are accepted, checked from the file's first bytes before Pillow parses
+# it, so other image formats (TIFF etc.) are never decoded
+IMAGE_SIGNATURES = {
+    b"\xff\xd8\xff": "JPEG",
+    b"\x89PNG\r\n\x1a\n": "PNG",
+}
+IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png"}
+MAX_IMAGE_BYTES = 30 * 1024 * 1024
+
+
+def _image_format(upload):
+    upload.seek(0)
+    head = upload.read(8)
+    upload.seek(0)
+    for signature, fmt in IMAGE_SIGNATURES.items():
+        if head.startswith(signature):
+            return fmt
+    return None
+
+
+class JpegOrPngImageField(serializers.ImageField):
+    def to_internal_value(self, data):
+        name = getattr(data, "name", None)
+        if not name or not is_safe_name(name) or os.path.splitext(name)[1].lower() not in IMAGE_EXTENSIONS:
+            raise serializers.ValidationError("The file name must be a plain .jpg, .jpeg or .png name.")
+        if getattr(data, "size", 0) > MAX_IMAGE_BYTES:
+            raise serializers.ValidationError("The image is too large.")
+        if _image_format(data) is None:
+            raise serializers.ValidationError("Only JPEG and PNG images are accepted.")
+        return super().to_internal_value(data)
+
+
+class SafeNameField(serializers.CharField):
+    def to_internal_value(self, data):
+        value = super().to_internal_value(data)
+        if not is_safe_name(value):
+            raise serializers.ValidationError(
+                "Use only letters, digits, spaces, '_', '-' and '.', not starting with '.'.")
+        return value
+
 
 class PhotoSerializer(serializers.Serializer):
-    image = serializers.ImageField(use_url=True)
-    subfolder = serializers.CharField(max_length=100)
-    plot_number = serializers.IntegerField()  # Add plot_number to the serializer
-
+    image = JpegOrPngImageField(use_url=True)
+    subfolder = SafeNameField(max_length=100)
+    plot_number = serializers.IntegerField(min_value=0)
 
     def save(self):
         image = self.validated_data['image']
         subfolder = self.validated_data['subfolder']
-        plot_number = self.validated_data['plot_number']  # Retrieve plot_number
+        plot_number = self.validated_data['plot_number']
 
-        # Base path where images will be stored
-        #BASE_PATH = '/home/Applications/apache/htdocs/field_trial_data/APItest/'
-
-        # Construct the full path with subfolder
-        #full_path = os.path.join(base_path, subfolder)
-        full_path = os.path.join(BASE_PATH, subfolder, f'plot_{plot_number}')
-
-        print ("saving photo to ", full_path)
-
-        # Check if the subfolder exists, if not create it
+        # MEDIA_ROOT/<subfolder>/plot_<n>, checked to be inside MEDIA_ROOT
+        full_path = safe_path(subfolder, f'plot_{plot_number}')
         if not os.path.exists(full_path):
             os.makedirs(full_path)
-            # Ensure ownership is applied to the new directory
-            ##set_apache_grassroots_ownership(full_path)
+            set_apache_grassroots_ownership(full_path)
 
-       
-        # Open the image using Pillow
-        img = Image.open(image)
-
-        # Convert to RGB if the image has an alpha channel (RGBA)
-        if img.mode == 'RGBA':
+        img = Image.open(image, formats=[_image_format(image)])
+        if img.mode not in ('RGB', 'L'):
             img = img.convert('RGB')
 
-
-        # Calculate the thumbnail size (a quarter of the original size)
+        # Thumbnail a quarter of the original size
         original_size = img.size
-        thumbnail_size = (original_size[0] // 4, original_size[1] // 4)
+        thumbnail_size = (max(1, original_size[0] // 4), max(1, original_size[1] // 4))
         img.thumbnail(thumbnail_size, Image.LANCZOS)
 
-        # Save the thumbnail to a BytesIO object
         thumb_io = BytesIO()
         img.save(thumb_io, format='JPEG', quality=85)
         thumb_io.seek(0)
 
-        thumbnail_name = 'thumb_' + image.name
-        thumbnail_path = os.path.join(full_path, thumbnail_name)
-
-        with open(thumbnail_path, 'wb+') as thumb_file:
+        thumbnail_path = safe_path(subfolder, f'plot_{plot_number}', 'thumb_' + image.name)
+        with open(thumbnail_path, 'wb') as thumb_file:
             thumb_file.write(thumb_io.read())
 
         image.seek(0)
-        original_name = image.name
-        original_path = os.path.join(full_path, original_name)
-
-        with open(original_path, 'wb+') as original_file:
+        original_path = safe_path(subfolder, f'plot_{plot_number}', image.name)
+        with open(original_path, 'wb') as original_file:
             for chunk in image.chunks():
                 original_file.write(chunk)
 
-        # Update the serializer's `image` field with the URL or path to the saved file
-        relative_image_path = os.path.relpath(original_path, BASE_PATH)
+        logger.info("photo_receiver: saved %s", original_path)
+        relative_image_path = os.path.relpath(original_path, os.path.realpath(settings.MEDIA_ROOT))
         self.saved_image_url = os.path.join(settings.MEDIA_URL, relative_image_path)
-
-    def to_representation(self, instance):
-        # Ensure saved_image_url is included in the response
-        return {
-            "image": getattr(self, 'saved_image_url', None),
-            "subfolder": self.validated_data.get('subfolder'),
-            "plot_number": self.validated_data.get('plot_number'),
-        }

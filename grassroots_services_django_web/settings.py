@@ -25,6 +25,11 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 USER = "apache"
 GROUP = "grassroots"
 
+# API keys that the field app must send to upload photos or update plot limits through
+# /photo_receiver/ (as "Authorization: Api-Key <key>" or "X-Api-Key: <key>"). Set them in
+# custom_settings.py; while this is empty, all photo_receiver uploads are refused.
+PHOTO_RECEIVER_API_KEYS = []
+
 
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
