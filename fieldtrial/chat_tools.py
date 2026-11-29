@@ -81,7 +81,7 @@ TOOLS = [
         "name": "find_studies",
         "description": (
             "Find studies that grew particular accessions (varieties/lines) and/or measured particular "
-            "variables, optionally only where all of a study's values for a variable lie within a "
+            "phenotypes (measured variables), optionally only where all of a study's values for a variable lie within a "
             "min/max range. Every criterion must match. Returns each study with its statistics "
             "(n, min, max, mean, sd) for the requested variables. A phenotype can be an exact variable "
             "name (e.g. GrnYld85_Fh_tha) or a trait name (e.g. \"harvest index\", \"grain yield\"), which "
@@ -130,10 +130,10 @@ TOOLS = [
     {
         "name": "list_measured_variables",
         "description": (
-            "List the measured variables used across all studies, with each one's trait name, unit and "
+            "List the measured variables (phenotypes) used across all studies, with each one's trait name, unit and "
             "how many studies measured it, optionally filtered by text in the variable or trait name "
             "(e.g. \"yield\" or \"protein\"). It does NOT return studies: only use it when asked which "
-            "traits or variables exist. To find studies that measured a trait, call find_studies with "
+            "phenotypes, traits or variables exist. To find studies that measured a trait, call find_studies with "
             "the trait name directly."
         ),
         "parameters": {
@@ -160,7 +160,7 @@ TOOLS = [
         "name": "get_study_overview",
         "description": (
             "Get the details of one study: site and soil, design and layout, curator/contact, "
-            "treatment factors and their levels, accessions grown, and every measured phenotype "
+            "treatment factors and their levels, accessions grown, and every phenotype (measured variable) "
             "with its trait description, unit and summary statistics (n, min, max, mean, sd). "
             "Not needed before get_phenotype_summary or get_plot_data."
         ),

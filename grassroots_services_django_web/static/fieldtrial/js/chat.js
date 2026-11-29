@@ -6,16 +6,42 @@
  *   .gr-chat-log      message list
  *   .gr-chat-form     form with a textarea.gr-chat-input and a button.gr-chat-send
  * Optional:
+ *   data-study                 id of the study the page shows; otherwise taken from
+ *                              /fieldtrial/study/<id> and /fieldtrial/plots/<id>... URLs,
+ *                              so the assistant knows what "this study" means
  *   .gr-chat-examples button   example questions (asked when clicked)
  *   .gr-chat-clear             starts a new conversation
  *
  * The conversation is kept in sessionStorage so it survives page navigation
  * and is shared between the popup and the full chat page.
+ *
+ * Up/Down in the question box step through previously asked questions (when the
+ * cursor is on the first/last line), so an earlier question can be edited and re-asked.
  */
 (function (window, document) {
     "use strict";
 
     var STORAGE_KEY = "grassroots-fieldtrial-chat";
+    var ASKED_KEY = "grassroots-fieldtrial-chat-asked";
+    var MAX_ASKED = 50;
+
+    /* Questions asked so far, oldest first; kept when a new conversation is started */
+    function loadAsked() {
+        try {
+            var saved = JSON.parse(window.sessionStorage.getItem(ASKED_KEY) || "[]");
+            return Array.isArray(saved) ? saved.filter(function (q) { return typeof q === "string"; }) : [];
+        } catch (e) {
+            return [];
+        }
+    }
+
+    function rememberAsked(question) {
+        var asked = loadAsked().filter(function (q) { return q !== question; });
+        asked.push(question);
+        try {
+            window.sessionStorage.setItem(ASKED_KEY, JSON.stringify(asked.slice(-MAX_ASKED)));
+        } catch (e) { /* storage unavailable */ }
+    }
 
     function loadHistory() {
         try {
@@ -32,6 +58,13 @@
         } catch (e) { /* storage unavailable: history just won't persist */ }
     }
 
+    /* The study the current page is about, if any */
+    function pageStudy(root) {
+        if (root.dataset.study) return root.dataset.study;
+        var m = window.location.pathname.match(/\/fieldtrial\/(?:study|plots)\/([0-9a-fA-F]{24})(?:[\/?#]|$)/);
+        return m ? m[1] : null;
+    }
+
     function init(root) {
         if (!root || root.dataset.grChatReady) return;
         root.dataset.grChatReady = "1";
@@ -43,8 +76,10 @@
         var examples = root.querySelector(".gr-chat-examples");
         var endpoint = root.dataset.endpoint;
         var csrf = root.dataset.csrf;
+        var study = pageStudy(root);
         var messages = loadHistory();
         var busy = false;
+        var recall = null;   // while stepping through earlier questions: {list, index, draft}
 
         function updateExamples() {
             if (examples) examples.style.display = messages.length ? "none" : "";
@@ -198,6 +233,8 @@
 
             busy = true;
             send.disabled = true;
+            recall = null;
+            rememberAsked(question);
             messages.push({ role: "user", content: question });
             render("user", question);
             updateExamples();
@@ -214,7 +251,7 @@
             fetch(endpoint, {
                 method: "POST",
                 headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
-                body: JSON.stringify({ messages: messages })
+                body: JSON.stringify(study ? { messages: messages, page_study: study } : { messages: messages })
             }).then(function (res) {
                 var type = res.headers.get("Content-Type") || "";
                 if (!res.ok || type.indexOf("ndjson") === -1 || !res.body) {
@@ -261,11 +298,46 @@
             e.preventDefault();
             ask(input.value);
         });
+        function setInput(text) {
+            input.value = text;
+            input.setSelectionRange(text.length, text.length);
+        }
+
+        /* Step back (-1) or forward (+1) through earlier questions; returns false if there is nowhere to go */
+        function stepRecall(direction) {
+            if (!recall) {
+                if (direction > 0) return false;
+                var list = loadAsked();
+                if (!list.length) return false;
+                recall = { list: list, index: list.length, draft: input.value };
+            }
+            var index = recall.index + direction;
+            if (index < 0 || index > recall.list.length) return false;
+            recall.index = index;
+            if (index === recall.list.length) {   // back past the newest question: restore what was being typed
+                setInput(recall.draft);
+                recall = null;
+            } else {
+                setInput(recall.list[index]);
+            }
+            return true;
+        }
+
         input.addEventListener("keydown", function (e) {
             if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 ask(input.value);
+                return;
             }
+            if ((e.key !== "ArrowUp" && e.key !== "ArrowDown") || e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+            var before = input.value.slice(0, input.selectionStart);
+            var after = input.value.slice(input.selectionEnd);
+            // only when the cursor is on the first (Up) or last (Down) line, so multi-line editing still works
+            if (e.key === "ArrowUp" ? before.indexOf("\n") !== -1 : after.indexOf("\n") !== -1) return;
+            if (stepRecall(e.key === "ArrowUp" ? -1 : 1)) e.preventDefault();
+        });
+        input.addEventListener("input", function () {
+            recall = null;   // an edited question becomes the new draft
         });
         if (examples) {
             examples.querySelectorAll("button").forEach(function (b) {
