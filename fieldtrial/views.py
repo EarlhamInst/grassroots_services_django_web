@@ -378,7 +378,7 @@ def search_fieldtrial(request):
 
 '''
 Natural language chatbot over the field trial data
-GET renders the chat page. POST {"messages": [{"role", "content"}, ...]} streams progress events
+GET renders the chat page. POST {"messages": [{"role", "content"}, ...], "page_study": optional study id} streams progress events
 as newline-delimited JSON (see chatbot.py), ending with {"type": "done", "reply": markdown} or
 {"type": "error", "error": message}. Validation failures return a plain JSON error instead.
 '''
@@ -412,6 +412,8 @@ def chat(request):
             for m in body.get("messages", [])
             if m.get("role") in ("user", "assistant") and m.get("content")
         ][-CHAT_MAX_MESSAGES:]
+        page_study = body.get("page_study")   # the study page the chat was opened on, if any
+        page_study = page_study if isinstance(page_study, str) else None
     except (ValueError, KeyError, TypeError, AttributeError):
         return JsonResponse({"error": "Invalid request"}, status=400)
 
@@ -429,7 +431,7 @@ def chat(request):
 
     def events():
         try:
-            for event in stream(history):
+            for event in stream(history, page_study):
                 yield json.dumps(event) + "\n"
         except Exception as e:
             print(f"chatbot error: {e!r}")

@@ -128,6 +128,20 @@ REFUSED = "Sorry, I can't help with that request."
 
 THINKING_EVENT = {"type": "thinking"}
 
+PAGE_STUDY_NOTE = """
+
+The user is asking from the web page of the study with id {study_id}. When they say "this \
+study", "this trial", "this page", "here" or similar without naming a study, they mean that \
+study: pass {study_id} as the study to the study tools (don't search for it). If earlier messages \
+were about a different study, "this study" still means the one on the current page ({study_id})."""
+
+
+def system_prompt(page_study=None):
+    '''The system prompt, plus a note about the study the user is looking at, if any.'''
+    if page_study and _OBJECT_ID_RE.fullmatch(page_study):
+        return SYSTEM_PROMPT + PAGE_STUDY_NOTE.format(study_id=page_study.lower())
+    return SYSTEM_PROMPT
+
 
 class ChatbotConfigError(Exception):
     pass
@@ -180,6 +194,24 @@ _TOOL_LINK_RE = re.compile(r"^\[(.*)\]\(/fieldtrial/study/([0-9a-fA-F]{24})\)$",
 
 def _link_name(text):
     return " ".join(re.sub(r"[*_`]", "", text).lower().split())
+
+
+# Small models sometimes repeat tool names from their instructions in the answer
+_TOOL_WORDS = {
+    "search_studies": "a study search",
+    "find_studies": "a study search",
+    "list_measured_variables": "the list of measured variables",
+    "get_study_overview": "the study overview",
+    "get_phenotype_summary": "a phenotype summary",
+    "get_plot_data": "the plot data",
+    "summary_of_matching_plots": "the summary of the matching plots",
+}
+_TOOL_NAME_RE = re.compile(r"`?\b(" + "|".join(_TOOL_WORDS) + r")\b(?:\(\))?`?")
+
+
+def remove_tool_names(reply):
+    '''Replace any tool names in the answer with plain words.'''
+    return _TOOL_NAME_RE.sub(lambda m: _TOOL_WORDS[m.group(1)], reply)
 
 
 class StudyLinkChecker:
@@ -269,7 +301,7 @@ class Backend:
         self.config = config
 
     # --- implemented by subclasses -------------------------------------------------
-    def start(self, history):
+    def start(self, history, system):
         '''Return the backend's conversation state for a new question.'''
         raise NotImplementedError
 
@@ -286,8 +318,8 @@ class Backend:
         raise NotImplementedError
 
     # --- shared loop ----------------------------------------------------------------
-    def stream(self, history):
-        state = self.start(history)
+    def stream(self, history, page_study=None):
+        state = self.start(history, system_prompt(page_study))
         links = StudyLinkChecker(history)
         for _ in range(self.config["MAX_TOOL_ROUNDS"]):
             step = yield from self.step(state)
@@ -319,7 +351,15 @@ class Backend:
         text = (step.text or "").strip()
         if step.refused:
             return text or REFUSED
-        return links.check(text) if text else NO_ANSWER
+        return remove_tool_names(links.check(text)) if text else NO_ANSWER
+
+
+class _Messages(list):
+    '''The Anthropic API takes the system prompt separately from the messages.'''
+
+    def __init__(self, messages, system):
+        super().__init__(messages)
+        self.system = system
 
 
 class AnthropicBackend(Backend):
@@ -343,14 +383,14 @@ class AnthropicBackend(Backend):
             and config["MODEL"] in ANTHROPIC_FALLBACK_MODELS
         )
 
-    def start(self, history):
-        return list(history)
+    def start(self, history, system):
+        return _Messages(history, system)
 
     def _stream(self, messages, final):
         params = {
             "model": self.config["MODEL"],
             "max_tokens": self.config["MAX_TOKENS"] or 16000,
-            "system": SYSTEM_PROMPT,
+            "system": messages.system,
             "tools": self.tools,
             "messages": messages,
         }
@@ -427,8 +467,8 @@ class OpenAICompatibleBackend(Backend):
             for t in TOOLS
         ]
 
-    def start(self, history):
-        return [{"role": "system", "content": SYSTEM_PROMPT}] + list(history)
+    def start(self, history, system):
+        return [{"role": "system", "content": system}] + list(history)
 
     def step(self, messages, final=False):
         params = {"model": self.config["MODEL"], "messages": messages, "tools": self.tools, "stream": True}
@@ -509,8 +549,8 @@ class OllamaBackend(Backend):
             for t in TOOLS
         ]
 
-    def start(self, history):
-        return [{"role": "system", "content": SYSTEM_PROMPT}] + list(history)
+    def start(self, history, system):
+        return [{"role": "system", "content": system}] + list(history)
 
     def step(self, messages, final=False):
         payload = {
@@ -598,18 +638,19 @@ def get_backend():
     return _backend
 
 
-def stream(history):
+def stream(history, page_study=None):
     '''
     history: list of {"role": "user"|"assistant", "content": str}, oldest first,
-    ending with the user's new question. Yields progress events (see module docstring),
-    ending with {"type": "done", "reply": markdown}.
+    ending with the user's new question. page_study: id of the study whose page the
+    user is on, so "this study" can refer to it (ignored unless it is a valid id).
+    Yields progress events (see module docstring), ending with {"type": "done", "reply": markdown}.
     '''
-    return get_backend().stream(history)
+    return get_backend().stream(history, page_study)
 
 
-def ask(history):
+def ask(history, page_study=None):
     '''Non-streaming convenience wrapper: returns the assistant's Markdown reply.'''
-    for event in stream(history):
+    for event in stream(history, page_study):
         if event["type"] == "done":
             return event["reply"]
     return NO_ANSWER

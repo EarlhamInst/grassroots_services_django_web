@@ -6,6 +6,9 @@
  *   .gr-chat-log      message list
  *   .gr-chat-form     form with a textarea.gr-chat-input and a button.gr-chat-send
  * Optional:
+ *   data-study                 id of the study the page shows; otherwise taken from
+ *                              /fieldtrial/study/<id> and /fieldtrial/plots/<id>... URLs,
+ *                              so the assistant knows what "this study" means
  *   .gr-chat-examples button   example questions (asked when clicked)
  *   .gr-chat-clear             starts a new conversation
  *
@@ -32,6 +35,13 @@
         } catch (e) { /* storage unavailable: history just won't persist */ }
     }
 
+    /* The study the current page is about, if any */
+    function pageStudy(root) {
+        if (root.dataset.study) return root.dataset.study;
+        var m = window.location.pathname.match(/\/fieldtrial\/(?:study|plots)\/([0-9a-fA-F]{24})(?:[\/?#]|$)/);
+        return m ? m[1] : null;
+    }
+
     function init(root) {
         if (!root || root.dataset.grChatReady) return;
         root.dataset.grChatReady = "1";
@@ -43,6 +53,7 @@
         var examples = root.querySelector(".gr-chat-examples");
         var endpoint = root.dataset.endpoint;
         var csrf = root.dataset.csrf;
+        var study = pageStudy(root);
         var messages = loadHistory();
         var busy = false;
 
@@ -214,7 +225,7 @@
             fetch(endpoint, {
                 method: "POST",
                 headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
-                body: JSON.stringify({ messages: messages })
+                body: JSON.stringify(study ? { messages: messages, page_study: study } : { messages: messages })
             }).then(function (res) {
                 var type = res.headers.get("Content-Type") || "";
                 if (!res.ok || type.indexOf("ndjson") === -1 || !res.body) {

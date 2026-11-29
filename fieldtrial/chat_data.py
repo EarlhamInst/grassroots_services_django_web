@@ -249,7 +249,7 @@ def resolve_study(study):
     if len(results) == 1:
         return results[0]["study_id"], None
     if not results:
-        raise ChatDataError(f"No study matches '{study}'. Try search_studies with other keywords.")
+        raise ChatDataError(f"No study matches '{study}'. Try searching for studies with other keywords.")
 
     wanted = set(_words(study))
     containing = sorted((s for s in results if wanted <= set(_words(s.get("name")))),
@@ -330,8 +330,10 @@ def study_overview(study):
         phenotypes.append(info)
     listed = _fit(phenotypes, MAX_LIST_CHARS // 2)
 
+    # Studies list accessions either as {"so:name", "count"} objects or as plain names
     accessions = [
-        {"accession": a.get("so:name"), "plots": a.get("count")}
+        _drop_empty({"accession": a.get("so:name"), "plots": a.get("count")}) if isinstance(a, dict)
+        else {"accession": str(a)}
         for a in study.get("accessions") or []
     ]
 
@@ -364,17 +366,27 @@ def study_overview(study):
         "accession_count": len(accessions),
         "accessions": accessions if len(accessions) <= MAX_OVERVIEW_ACCESSIONS else accessions[:15],
     }))
+    if not any(rec["observations"] for rec in _iter_rows(study)):
+        overview["observations_note"] = (
+            "No phenotype values have been recorded for this study: the phenotypes listed are the variables "
+            "it defines, but no plot has any measurements. " + NO_NUMBERS)
     if compact or len(listed) < len(phenotypes):
         overview["phenotypes_note"] = (
             f"{len(phenotypes)} phenotypes; " + (f"only {len(listed)} are listed, " if len(listed) < len(phenotypes) else "")
-            + "statistics and descriptions omitted to save space. get_phenotype_summary gives full details for any trait.")
+            + "statistics and descriptions omitted to save space. A phenotype summary of any trait gives its full details.")
     if len(accessions) > MAX_OVERVIEW_ACCESSIONS:
         overview["accessions_note"] = (
-            f"Only the first 15 of {len(accessions)} accessions are listed. get_phenotype_summary "
-            "(group_by accession) and get_plot_data (accession filter) cover all of them.")
+            f"Only the first 15 of {len(accessions)} accessions are listed. When telling the user, say how "
+            "many there are and that only some are shown. A phenotype summary grouped by accession, or plot "
+            "data filtered by accession, covers all of them.")
     if note:
         overview["note_about_study"] = note
     return overview
+
+
+NO_NUMBERS = ("Tell the user this plainly and do not give any values, ranges, means or other "
+              "statistics, because there are none.")
+NO_VALUES_NOTE = "No values have been recorded for this in this study, in any plot. " + NO_NUMBERS
 
 
 def _iter_rows(study):
@@ -536,6 +548,8 @@ def _group_rows(study, variable, group_by, labels, limit):
     info = _phenotype_info(variable, (study.get("phenotypes") or {}).get(variable))
     info.pop("statistics", None)   # study-wide statistics would be misleading next to filtered groups
     result = {"phenotype": info, "group_count": len(rows), "groups": rows[:limit]}
+    if not rows:
+        result["note"] = NO_VALUES_NOTE
     if len(rows) > limit:
         result["groups_truncated"] = True
     return result
@@ -612,9 +626,14 @@ def plot_data(study, phenotypes=None, accession=None, treatment=None, limit=50):
     }
     if note:
         result["note_about_study"] = note
-    if len(plots) < len(matched):
+    missing = [v for v in variables if v not in summary]
+    if not any(rec.get("observations") for rec in matched):
+        result["note"] = NO_VALUES_NOTE
+    elif missing:
+        result["note"] = f"No values are recorded for {', '.join(missing)} in the matching plots. " + NO_NUMBERS
+    elif len(plots) < len(matched):
         result["note"] = ("Only some matching plots were returned. Narrow the request with the phenotypes, "
-                          "accession or treatment filters, or use get_phenotype_summary for aggregates.")
+                          "accession or treatment filters, or use a phenotype summary for averages and rankings.")
     return result
 
 
@@ -809,7 +828,7 @@ def _resolve_variable(name):
     close = [k for k in catalogue if parts and any(p in _norm(k) for p in parts)]
     close.sort(key=lambda k: (-sum(p in _norm(k) for p in parts), -catalogue[k]))
     raise ChatDataError(
-        f"No measured variable or trait called '{name}' (see list_measured_variables)"
+        f"No measured variable or trait called '{name}' (the list of measured variables shows the names that exist)"
         + (f"; similar names: {', '.join(close[:12])}" if close else ""))
 
 
