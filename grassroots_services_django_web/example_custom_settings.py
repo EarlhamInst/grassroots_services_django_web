@@ -38,6 +38,8 @@ CHATBOT = {
     "NUM_CTX": 16384,               # ollama only; context window in tokens
     "KEEP_ALIVE": "30m",            # ollama only; how long the model stays loaded after a request
     "RATE_LIMIT_PER_HOUR": 30,      # questions per client IP; 0 to disable
+    "GRASSROOTS_URL": None,         # backend the chatbot reads from; default SERVER_URL. Always
+                                    # read-only: the private and queen backends are refused
 }
 
 # Example: a local model served by Ollama (ollama pull qwen3:8b)

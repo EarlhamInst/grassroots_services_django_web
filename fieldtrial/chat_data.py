@@ -13,9 +13,10 @@ by other front ends (e.g. an MCP server).
 import json
 import re
 import statistics
+import time
 from functools import lru_cache
 
-from . import grassroots_fieldtrial_requests as gr
+from . import chat_backend as grassroots   # read-only: the chatbot's only route to Grassroots
 
 
 # STATO ontology codes used by the backend for phenotype statistics
@@ -172,7 +173,7 @@ def search_studies(keywords="", max_results=10, crop=None, location=None, harves
     With empty keywords every study is considered, so the filters alone can answer
     questions such as "which studies were harvested at Rothamsted in 2020".
     """
-    results = _service_results(gr.search_fieldtrial(clean_keywords(keywords)))
+    results = _service_results(grassroots.search_studies(clean_keywords(keywords)))
     studies = [r["data"] for r in results
                if isinstance(r.get("data"), dict) and r["data"].get("@type") == "Grassroots:Study"]
     if crop:
@@ -209,7 +210,7 @@ def search_studies(keywords="", max_results=10, crop=None, location=None, harves
 
 @lru_cache(maxsize=4)
 def _get_full_study(study_id):
-    results = _service_results(gr.get_study(study_id))
+    results = _service_results(grassroots.get_study(study_id))
     if not results or not isinstance(results[0].get("data"), dict):
         raise ChatDataError(f"No study found with id {study_id}")
     return results[0]["data"]
@@ -615,3 +616,276 @@ def plot_data(study, phenotypes=None, accession=None, treatment=None, limit=50):
         result["note"] = ("Only some matching plots were returned. Narrow the request with the phenotypes, "
                           "accession or treatment filters, or use get_phenotype_summary for aggregates.")
     return result
+
+
+# --- Searching studies by accession and measured variables ------------------------------
+
+_METADATA_TTL = 600   # seconds to reuse the all-studies metadata
+_metadata_cache = {"time": 0.0, "studies": None}
+
+
+def _all_studies_metadata():
+    """Every study at Metadata level (about 2-3 MB, well under a second), cached briefly."""
+    if _metadata_cache["studies"] is None or time.time() - _metadata_cache["time"] > _METADATA_TTL:
+        results = _service_results(grassroots.all_studies_metadata())
+        _metadata_cache["studies"] = [
+            r["data"] for r in results
+            if isinstance(r.get("data"), dict) and r["data"].get("@type") == "Grassroots:Study"
+        ]
+        _metadata_cache["time"] = time.time()
+    return _metadata_cache["studies"]
+
+
+def _variable_catalogue():
+    """{variable name: number of studies measuring it}"""
+    counts = {}
+    for study in _all_studies_metadata():
+        for name in (study.get("phenotypes") or {}):
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def _stats(entry):
+    stats = (entry or {}).get("statistics") or {}
+    return {label: round(v, 4) if isinstance(v, float) else v
+            for code, label in STATO_KEYS.items() if (v := stats.get(code)) is not None}
+
+
+_variable_info_cache = {"time": 0.0, "info": None}
+
+
+def _strip_tags(text):
+    # search hits highlight the matched words with <b>...</b>
+    return re.sub(r"<[^>]+>", "", text or "").strip()
+
+
+def _variable_info():
+    """{variable name: {trait, method, unit, abbreviation}} for every measured variable in the
+    Grassroots ontologies, from the "Search Grassroots" service (an empty query returns them all)."""
+    if _variable_info_cache["info"] is None or time.time() - _variable_info_cache["time"] > _METADATA_TTL:
+        info = {}
+        for r in _service_results(grassroots.search_measured_variables("")):
+            d = r.get("data") or {}
+            name = (d.get("variable") or {}).get("so:name")
+            if name:
+                trait, measurement = d.get("trait") or {}, d.get("measurement") or {}
+                info[name] = {
+                    "trait": _strip_tags(trait.get("so:name")),
+                    "method": _strip_tags(measurement.get("so:description") or measurement.get("so:name")),
+                    "unit": _strip_tags((d.get("unit") or {}).get("so:name")),
+                    "abbreviation": _norm(trait.get("abbreviation") or ""),
+                }
+        _variable_info_cache.update(time=time.time(), info=info)
+    return _variable_info_cache["info"]
+
+
+_TRAIT_FILLER_WORDS = _SEARCH_FILLER_WORDS | {"per"}
+
+
+def _trait_words(text):
+    return [w for w in re.findall(r"[a-z0-9]+", _norm(text)) if w not in _TRAIT_FILLER_WORDS]
+
+
+def _word_in(word, words):
+    """word is one of words, allowing for plurals/endings ("yields", "lodge" vs "lodging")."""
+    return any(w == word or (min(len(w), len(word)) >= 4 and (w.startswith(word) or word.startswith(w)))
+               for w in words)
+
+
+def _core_trait(trait):
+    """The trait without qualifiers: "Grain Yield @ 85% Dry Matter" -> "grain yield"."""
+    return _norm(re.split(r"[@(]", trait)[0])
+
+
+def _trait_part(name):
+    return re.sub(r"\d+", "", _norm(name).split("_")[0])
+
+
+def _rank_variables(text, names):
+    """{name: tier} for the variables whose trait matches text:
+    0 = the trait is text ("grain yield" -> "Grain Yield @ 85% Dry Matter", "GY", "GrnYld"),
+    1 = the trait name contains every word, 2 = the trait or method description does."""
+    info = _variable_info()
+    query = _trait_words(text)
+    if not query:
+        return {}
+    compact = "".join(query)
+    tiers = {}
+    for n in names:
+        v = info.get(n)
+        if not v:
+            continue
+        core = _trait_words(_core_trait(v["trait"]))
+        trait = _trait_words(v["trait"])
+        if (len(core) == len(query) and all(_word_in(q, core) for q in query)) \
+                or compact in (v["abbreviation"], re.sub(r"\d+", "", v["abbreviation"]), _trait_part(n)):
+            tiers[n] = 0
+        elif all(_word_in(q, trait) for q in query):
+            tiers[n] = 1
+        elif all(_word_in(q, trait + _trait_words(v["method"])) for q in query):
+            tiers[n] = 2
+    return tiers
+
+
+def _describe_variable(name, studies=None):
+    v = _variable_info().get(name) or {}
+    return _drop_empty({"variable": name, "trait": v.get("trait"), "unit": v.get("unit"),
+                        "studies_measuring_it": studies})
+
+
+def list_measured_variables(contains=None, max_results=60):
+    """Measured variables in use, optionally filtered by name or trait, with their trait, unit
+    and how many studies measured each."""
+    catalogue = _variable_catalogue()
+    names = sorted(catalogue, key=lambda n: (-catalogue[n], n))
+    if contains:
+        tiers = _rank_variables(contains, names)
+        best = min(tiers.values(), default=None)
+        names = [n for n in names if _norm(contains) in _norm(n) or (best is not None and tiers.get(n, 9) <= max(best, 1))]
+    max_results = max(1, min(int(max_results), 300))
+    return {
+        "filter": contains,
+        "total_matches": len(names),
+        "variables": _fit([_describe_variable(n, catalogue[n]) for n in names[:max_results]], MAX_LIST_CHARS),
+        "note": _variables_note(contains, names),
+    }
+
+
+def _variables_note(contains, names):
+    if names or not contains:
+        return "These are measured variables, not studies; studies_measuring_it is only a count."
+    info = _variable_info()
+    unused = [n for n, t in _rank_variables(contains, info).items() if t <= 1]
+    if unused:
+        traits = list(dict.fromkeys(info[n]["trait"] for n in unused))
+        return (f"No study has recorded any variable for '{contains}'. Variables are defined for it "
+                f"({'; '.join(traits[:8])}) but none has been measured in a study yet.")
+    return f"No measured variable or trait matches '{contains}'."
+
+
+# A trait name can stand for several variables (e.g. grain yield at 85% and 100% dry matter,
+# or measured per plot and per hectare); beyond this many different traits, ask which one
+MAX_TRAITS_PER_NAME = 4
+MAX_VARIABLES_PER_TRAIT = 12
+
+
+def _resolve_variable_group(name):
+    """An exact variable name gives [name]. A trait name such as "harvest index", "grain yield"
+    or "lodging" gives every variable in use for that trait, most studied first. Too many
+    different traits, or none, raise an error listing the choices."""
+    catalogue = _variable_catalogue()
+    for known in catalogue:
+        if _norm(known) == _norm(name):
+            return [known]
+    info = _variable_info()
+    tiers = _rank_variables(name, catalogue)
+    for tier in (0, 1, 2):
+        group = sorted((n for n, t in tiers.items() if t == tier), key=lambda n: -catalogue[n])
+        if not group:
+            continue
+        traits = list(dict.fromkeys(_core_trait(info[n]["trait"]) for n in group))
+        if len(traits) > MAX_TRAITS_PER_NAME:
+            choices = list(dict.fromkeys(info[n]["trait"] for n in group))
+            raise ChatDataError(
+                f"'{name}' matches {len(traits)} different traits. Retry with one of these trait names: "
+                + "; ".join(choices[:20]) + ("; ..." if len(choices) > 20 else ""))
+        return group[:MAX_VARIABLES_PER_TRAIT]
+    unused = [n for n, t in _rank_variables(name, info).items() if t <= 1]
+    if unused:
+        examples = ", ".join("%s (%s)" % (n, info[n]["trait"]) for n in unused[:6])
+        raise ChatDataError(
+            f"Measured variables for '{name}' exist ({examples}) "
+            "but no study in Grassroots has recorded them, so no studies match.")
+    return [_resolve_variable(name)]   # raises with suggestions
+
+
+def _resolve_variable(name):
+    """Match a variable name exactly (any case); otherwise suggest close names."""
+    catalogue = _variable_catalogue()
+    for known in catalogue:
+        if _norm(known) == _norm(name):
+            return known
+    parts = [p for p in re.split(r"[\W_]+", _norm(name)) if len(p) >= 2]
+    close = [k for k in catalogue if parts and any(p in _norm(k) for p in parts)]
+    close.sort(key=lambda k: (-sum(p in _norm(k) for p in parts), -catalogue[k]))
+    raise ChatDataError(
+        f"No measured variable or trait called '{name}' (see list_measured_variables)"
+        + (f"; similar names: {', '.join(close[:12])}" if close else ""))
+
+
+def _wizard_studies(accession=None, phenotypes=None):
+    results = _service_results(grassroots.search_studies_wizard(accession, phenotypes))
+    return {_oid(r["data"]): r["data"] for r in results
+            if isinstance(r.get("data"), dict) and r["data"].get("@type") == "Grassroots:Study"}
+
+
+def find_studies(accessions=None, phenotypes=None, max_results=20):
+    """Studies that grew ALL the given accessions and measured ALL the given variables
+    (each within its optional min/max range: every plot value inside the range)."""
+    accessions = [a.strip() for a in accessions or [] if a and a.strip()]
+    if not accessions and not phenotypes:
+        raise ChatDataError("Give at least one accession or phenotype.")
+
+    criteria = []
+    for accession in accessions:
+        criteria.append(("accession", accession, dict(accession=accession)))
+    for ph in phenotypes or []:
+        if isinstance(ph, str):
+            ph = {"name": ph}
+        requested = ph.get("name") or ph.get("variable") or ""
+        bounds = {b: float(ph[b]) for b in ("min", "max") if ph.get(b) is not None}
+        group = _resolve_variable_group(requested)
+        note = None
+        if bounds:
+            # A range only makes sense in one unit: keep the most studied unit (t/ha, not kg/plot)
+            info, catalogue = _variable_info(), _variable_catalogue()
+            units = {}
+            for v in group:
+                unit = (info.get(v) or {}).get("unit")
+                units[unit] = units.get(unit, 0) + catalogue.get(v, 0)
+            if len(units) > 1:
+                unit = max(units, key=units.get)
+                group = [v for v in group if (info.get(v) or {}).get("unit") == unit]
+                note = f"range applied in {unit}; variables in other units were left out"
+        description = _drop_empty(dict({
+            "requested": requested,
+            "variables": [_describe_variable(v) for v in group],
+            "note": note,
+        }, **bounds))
+        # One search with every variable for the trait: the backend matches ANY of them
+        criteria.append(("phenotype", description, dict(phenotypes=[dict({"name": v}, **bounds) for v in group])))
+
+    # The backend matches one accession per search and ANY of several phenotypes, so run
+    # one search per criterion and keep the studies matching all of them.
+    matched = None
+    for _, _, kwargs in criteria:
+        found = _wizard_studies(**kwargs)
+        matched = found if matched is None else {k: v for k, v in matched.items() if k in found}
+        if not matched:
+            break
+    matched = matched or {}
+
+    variables = [v["variable"] for kind, q, _ in criteria if kind == "phenotype" for v in q["variables"]]
+    rows = []
+    for study in matched.values():
+        # Just enough to list the studies; the other tools give details for any one of them
+        brief = {k: v for k, v in _study_brief(study).items()
+                 if k in ("study_id", "name", "crop", "harvest_year", "location", "number_of_plots", "link")}
+        measured = study.get("phenotypes") or {}
+        if variables:
+            brief["statistics"] = {v: _stats(measured[v]) for v in variables if v in measured}
+        rows.append(brief)
+    rows.sort(key=lambda r: (-(r.get("harvest_year") or 0), r.get("name") or ""))
+
+    max_results = max(1, min(int(max_results), 100))
+    listed = _fit(rows[:max_results], MAX_LIST_CHARS)
+    return {
+        "criteria": {
+            "accessions": accessions or None,
+            "phenotypes": [q for kind, q, _ in criteria if kind == "phenotype"] or None,
+            "matching": "studies matching all of these",
+        },
+        "total_matches": len(rows),
+        "returned": len(listed),
+        "studies": listed,
+    }

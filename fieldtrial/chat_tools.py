@@ -10,6 +10,7 @@ import json
 import logging
 
 from . import chat_data
+from .chat_backend import ReadOnlyViolation
 from .chat_data import ChatDataError
 
 logger = logging.getLogger(__name__)
@@ -75,6 +76,85 @@ TOOLS = [
             f" at {args['location']}" if args.get("location") else "",
             f", harvested {args['harvest_year']}" if args.get("harvest_year") else "",
         ]),
+    },
+    {
+        "name": "find_studies",
+        "description": (
+            "Find studies that grew particular accessions (varieties/lines) and/or measured particular "
+            "variables, optionally only where all of a study's values for a variable lie within a "
+            "min/max range. Every criterion must match. Returns each study with its statistics "
+            "(n, min, max, mean, sd) for the requested variables. A phenotype can be an exact variable "
+            "name (e.g. GrnYld85_Fh_tha) or a trait name (e.g. \"harvest index\", \"grain yield\"), which "
+            "matches any of that trait's variables. Use this for questions like 'which studies "
+            "grew Paragon', 'which studies measured harvest index', or 'studies where grain yield "
+            "stayed above 8 t/ha'."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "accessions": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": 'Accession names, e.g. ["Paragon"]. Studies must contain all of them.',
+                },
+                "phenotypes": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", "description": 'Variable name (e.g. "GrnYld85_Fh_tha") or trait name (e.g. "grain yield").'},
+                            "min": {"type": "number", "description": "Only studies whose lowest value is at least this."},
+                            "max": {"type": "number", "description": "Only studies whose highest value is at most this."},
+                        },
+                        "required": ["name"],
+                        "additionalProperties": False,
+                    },
+                    "description": "Measured variables the studies must include, each with an optional range.",
+                },
+                "max_results": {
+                    "type": "integer",
+                    "description": "Maximum number of studies to return (1-100, default 20).",
+                },
+            },
+            "required": [],
+            "additionalProperties": False,
+        },
+        "handler": lambda args: chat_data.find_studies(
+            args.get("accessions"), args.get("phenotypes"), args.get("max_results") or 20),
+        "progress": lambda args: "Finding studies" + "".join([
+            f" with {', '.join(args['accessions'])}" if args.get("accessions") else "",
+            (" that measured " + ", ".join(p.get("name", "?") for p in args["phenotypes"] if isinstance(p, dict)))
+            if args.get("phenotypes") else "",
+        ]),
+    },
+    {
+        "name": "list_measured_variables",
+        "description": (
+            "List the measured variables used across all studies, with each one's trait name, unit and "
+            "how many studies measured it, optionally filtered by text in the variable or trait name "
+            "(e.g. \"yield\" or \"protein\"). It does NOT return studies: only use it when asked which "
+            "traits or variables exist. To find studies that measured a trait, call find_studies with "
+            "the trait name directly."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "contains": {
+                    "type": "string",
+                    "description": 'Only variables whose name or trait matches this text, e.g. "yield".',
+                },
+                "max_results": {
+                    "type": "integer",
+                    "description": "Maximum number of variables to return (default 60).",
+                },
+            },
+            "required": [],
+            "additionalProperties": False,
+        },
+        "handler": lambda args: chat_data.list_measured_variables(
+            args.get("contains"), args.get("max_results") or 60),
+        "progress": lambda args: "Looking up measured variables"
+            + (f" matching {_quoted(args['contains'])}" if args.get("contains") else ""),
     },
     {
         "name": "get_study_overview",
@@ -175,7 +255,7 @@ _BY_NAME = {t["name"]: t for t in TOOLS}
 # Hard limit on any single tool result sent to the model (~7K tokens)
 MAX_RESULT_CHARS = 24000
 
-_JSON_TYPES = {"string": str, "integer": int, "array": list, "object": dict}
+_JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "array": list, "object": dict}
 
 
 def _validate(tool, args):
@@ -222,6 +302,10 @@ def run_tool(name, args):
         return result, False
     except ChatDataError as e:
         return json.dumps({"error": str(e)}), True
+    except ReadOnlyViolation:
+        # chat_backend refused a request that was not a read-only search (already logged)
+        return json.dumps({"error": "That request was blocked: the assistant can only read Grassroots data, "
+                                    "never change it."}), True
     except (KeyError, TypeError, ValueError) as e:
         return json.dumps({"error": f"Invalid arguments for {name}: {e}"}), True
     except Exception as e:  # backend down, timeouts, unexpected data shapes

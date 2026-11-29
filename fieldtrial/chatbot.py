@@ -23,14 +23,20 @@ show progress while the model works:
   {"type": "discard"}                                             drop text streamed so far (the
                                                                   model went on to call a tool)
   {"type": "done", "reply": "..."}                                the complete answer
+
+Before the answer is sent, every study link in it is checked against the studies the
+tools returned (StudyLinkChecker): a link to an unknown study is repaired if its text is
+the name of a returned study, and otherwise removed, with a warning added to the answer.
 '''
 
 import json
 import logging
+import re
 from dataclasses import dataclass, field
 
 from django.conf import settings
 
+from .chat_data import study_path
 from .chat_tools import TOOLS, describe_call, run_tool
 
 logger = logging.getLogger(__name__)
@@ -50,6 +56,7 @@ DEFAULTS = {
     "NUM_CTX": 16384,           # "ollama" only: context window in tokens
     "KEEP_ALIVE": "30m",        # "ollama" only: how long the model stays loaded after a request
     "RATE_LIMIT_PER_HOUR": 30,  # questions per client IP per hour; 0 to disable
+    "GRASSROOTS_URL": None,     # backend to read from (default: the public backend); see chat_backend.py
 }
 
 ANTHROPIC_DEFAULT_MODEL = "claude-opus-5-5"
@@ -65,9 +72,20 @@ and understand field trial data held in the Grassroots infrastructure: programme
 studies (one trial at one site in one season), plots, accessions (germplasm/varieties), \
 treatment factors and measured phenotypes.
 
+The most important rule: NEVER invent anything. Every study, name, link, id, accession, trait, \
+value, unit, count, date, place and person in your answer must come from a tool result in this \
+conversation. Never make up placeholders or examples such as "Study 1" or /fieldtrial/study/1234, \
+and never fill a gap with a guess. If the tools don't give you the answer, or you are unsure, say \
+plainly that you don't know or couldn't find it, and say what you did find. A short honest "I \
+couldn't find that" is always better than a made-up answer.
+
+You can only read Grassroots data. You cannot create, change, submit or delete anything \
+(studies, plots, observations, accessions or anything else), and no tool can. If asked to, say \
+that you can only look data up, and point the user to the Grassroots submission services.
+
 How to work:
-- Use the tools to look things up; never invent studies, values or ids. If the tools don't \
-return the answer, say so.
+- Use the tools to look things up. A tool result that lists variables or counts is not a list of \
+studies: only name studies that a tool returned.
 - Use as few tool calls as possible. The study tools accept a study's full name as well as its \
 id, and get_phenotype_summary accepts plain trait names (e.g. "grain yield") and a treatment \
 level (e.g. "N200"), so when the user names a study and a trait, call get_phenotype_summary \
@@ -78,12 +96,18 @@ the keywords. Keyword search matches studies containing any of the words, so pre
 specific keywords, and try variations (trait, programme, trial name) if nothing relevant comes back.
 - If a tool result has a note_about_study saying which study a name was taken to mean, mention it \
 briefly when other studies with similar names exist.
+- For questions about which studies grew an accession or measured a trait (optionally within a \
+range of values), call find_studies directly with the trait name (e.g. "harvest index", \
+"lodging"); don't look the trait up first. list_measured_variables lists variables, not studies: \
+use it only when asked which traits exist. Only give a min or max when the user asks for a range \
+of values.
 - For any ranking, "best"/"highest"/"lowest", average or comparison question, use \
 get_phenotype_summary and report group means. Do not rank from get_plot_data: it returns \
 individual plots and may be cut short. Use get_plot_data only when the user asks for individual \
 plot values.
-- If a tool returns an error listing choices (several matching studies, traits or treatment \
-levels), pick the one that fits the question and call the tool again.
+- If a tool returns an error, fix the call and make it again straight away (if it lists choices \
+such as several matching studies, traits or treatment levels, pick the one that fits the question). \
+Never reply that you will do something: do it, then answer.
 - When you mention a study, copy its "link" field from the tool result exactly: it is already a \
 Markdown link with the right name and id, e.g. [Study name](/fieldtrial/study/<id>). Never build \
 links yourself or reuse one study's link for another.
@@ -91,7 +115,10 @@ links yourself or reuse one study's link for another.
 - Never calculate means, totals or other statistics yourself: quote the ones the tools return \
 (get_phenotype_summary groups, or summary_of_matching_plots from get_plot_data).
 - Refer to people (curators, contacts, PIs) by name; don't guess their pronouns.
-- Keep answers concise and use Markdown tables for comparisons of more than a few items."""
+- Never mention tool or function names to the user.
+- Keep answers concise and use Markdown tables for comparisons of more than a few items. When \
+listing more than 8 studies, give each study's link and harvest year only (no other columns), and \
+say how many there are in total."""
 
 ROUND_LIMIT_NOTE = ("You have used all the available tool calls for this question. Answer now "
                     "with what you have found, and say if the answer is incomplete.")
@@ -141,6 +168,100 @@ def get_config():
     return config
 
 
+# --- Checking the answer's study links -------------------------------------------------
+
+# A Markdown link to a study page, relative or absolute: [text](/fieldtrial/study/<id>)
+_STUDY_LINK_RE = re.compile(r"\[([^\]]*)\]\(\s*<?((?:https?://[^\s()<>]*?)?/fieldtrial/study/([^\s()<>]*))>?(?:\s+\"[^\"]*\")?\s*\)")
+# A bare study page URL or path
+_STUDY_URL_RE = re.compile(r"(?:https?://[^\s()<>\[\]]*?)?/fieldtrial/study/([^\s()<>\[\]\"'`|*]*)")
+_OBJECT_ID_RE = re.compile(r"\b[0-9a-fA-F]{24}\b")
+_TOOL_LINK_RE = re.compile(r"^\[(.*)\]\(/fieldtrial/study/([0-9a-fA-F]{24})\)$", re.S)
+
+
+def _link_name(text):
+    return " ".join(re.sub(r"[*_`]", "", text).lower().split())
+
+
+class StudyLinkChecker:
+    '''Makes sure every study the answer links to is one the tools actually returned
+    (or that appeared earlier in the conversation), so the model cannot invent studies.'''
+
+    def __init__(self, history=()):
+        self.ids = set()     # lower-case study (and other object) ids seen in real data
+        self.names = {}      # normalised study name -> id, from the tools' "link" fields
+        for message in history:
+            self.add_text(message.get("content") or "")
+
+    def add_text(self, text):
+        '''Earlier messages: their study links were checked when they were answered.'''
+        if not isinstance(text, str):
+            return
+        self.ids.update(i.lower() for i in _OBJECT_ID_RE.findall(text))
+        for m in _STUDY_LINK_RE.finditer(text):
+            if _OBJECT_ID_RE.fullmatch(m.group(3) or ""):
+                self.names.setdefault(_link_name(m.group(1)), m.group(3).lower())
+
+    def add_tool_result(self, content):
+        self.ids.update(i.lower() for i in _OBJECT_ID_RE.findall(content))
+        try:
+            data = json.loads(content)
+        except ValueError:
+            return
+        stack = [data]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, dict):
+                link = item.get("link")
+                if isinstance(link, str) and (m := _TOOL_LINK_RE.match(link)):
+                    self.names[_link_name(m.group(1))] = m.group(2).lower()
+                stack.extend(item.values())
+            elif isinstance(item, list):
+                stack.extend(item)
+
+    def _known(self, study_id):
+        return study_id.lower() in self.ids
+
+    def check(self, reply):
+        '''Return the reply with links to unknown studies repaired or removed.'''
+        removed = []
+
+        def fix_link(m):
+            text, study_id = m.group(1), m.group(3)
+            if self._known(study_id):
+                return m.group(0)
+            real = self.names.get(_link_name(text))
+            if real:   # right study name, wrong or made-up id: link to the real study
+                logger.warning("chatbot answer linked %r to unknown study %r; repaired", text, study_id)
+                return f"[{text}]({study_path(real)})"
+            logger.warning("chatbot answer linked %r to unknown study %r; removed", text, study_id)
+            removed.append(text.strip() or study_id)
+            return text
+
+        reply = _STUDY_LINK_RE.sub(fix_link, reply)
+
+        def fix_url(m):
+            # links kept above also match here; only unknown bare URLs are removed
+            if self._known(m.group(1)):
+                return m.group(0)
+            logger.warning("chatbot answer contained unknown study URL %r; removed", m.group(0))
+            removed.append(m.group(0))
+            return "(link removed)"
+
+        # skip the targets of the links that were kept: they are known studies
+        parts = re.split(r"(\]\([^)]*\))", reply)
+        reply = "".join(part if i % 2 else _STUDY_URL_RE.sub(fix_url, part) for i, part in enumerate(parts))
+
+        if removed:
+            listed = "; ".join(dict.fromkeys(removed))
+            reply += ("\n\n> **Warning:** this answer referred to "
+                      + ("a study" if len(removed) == 1 else f"{len(removed)} studies")
+                      + " that Grassroots did not return, so "
+                      + ("it" if len(removed) == 1 else "they")
+                      + f" may not exist and the link{'s were' if len(removed) > 1 else ' was'} removed: "
+                      + listed + ". Please check before relying on this answer.")
+        return reply
+
+
 class Backend:
     '''Runs the tool-use loop; subclasses implement one streamed model step.'''
 
@@ -167,10 +288,11 @@ class Backend:
     # --- shared loop ----------------------------------------------------------------
     def stream(self, history):
         state = self.start(history)
+        links = StudyLinkChecker(history)
         for _ in range(self.config["MAX_TOOL_ROUNDS"]):
             step = yield from self.step(state)
             if not step.tool_calls:
-                yield {"type": "done", "reply": self._reply(step)}
+                yield {"type": "done", "reply": self._reply(step, links)}
                 return
             if step.text:
                 yield {"type": "discard"}   # text before a tool call is not the answer
@@ -182,6 +304,7 @@ class Backend:
                     content, is_error = json.dumps({"error": "Tool arguments were not valid JSON"}), True
                 else:
                     content, is_error = run_tool(call.name, call.args)
+                links.add_tool_result(content)   # errors can list real candidate studies too
                 results.append((call, content, is_error))
             self.add_tool_results(state, step, results)
 
@@ -189,14 +312,14 @@ class Backend:
         self.add_round_limit_note(state)
         yield {"type": "status", "text": "Writing the answer…"}
         step = yield from self.step(state, final=True)
-        yield {"type": "done", "reply": self._reply(step)}
+        yield {"type": "done", "reply": self._reply(step, links)}
 
     @staticmethod
-    def _reply(step):
+    def _reply(step, links):
         text = (step.text or "").strip()
         if step.refused:
             return text or REFUSED
-        return text or NO_ANSWER
+        return links.check(text) if text else NO_ANSWER
 
 
 class AnthropicBackend(Backend):
