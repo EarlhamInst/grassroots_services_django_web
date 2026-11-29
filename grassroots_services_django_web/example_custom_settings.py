@@ -48,3 +48,9 @@ CHATBOT = {
 #     "MODEL": "qwen3:8b",
 #     "THINK": False,
 # }
+
+# API keys for the field app's photo and plot limit uploads to /photo_receiver/. Uploads are
+# refused while this is empty. Generate a key with:
+#   python -c "import secrets; print(secrets.token_urlsafe(32))"
+# Keep the real keys out of git. Several keys can be listed, e.g. to rotate them.
+PHOTO_RECEIVER_API_KEYS = []

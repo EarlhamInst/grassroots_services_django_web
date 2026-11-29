@@ -1,188 +1,171 @@
-from rest_framework.views import APIView
-from rest_framework.response import Response
-from rest_framework import status
-from .serializers import PhotoSerializer
-from django.http import HttpResponse, Http404
-import os, json
+import glob
+import json
+import logging
+import mimetypes
+import os
+
 from django.conf import settings
-from django.http import FileResponse
-from django.http import JsonResponse
+from django.http import FileResponse, Http404, JsonResponse
 from pymongo import MongoClient
 from pymongo.errors import ConnectionFailure
-import glob
-import pwd
-import grp
-#BASE_PATH = '/home/Applications/apache/htdocs/field_trial_data/APItest/'
-BASE_PATH = settings.MEDIA_ROOT
-#BASE_PATH = '/home/daniel/Applications/apache/htdocs/TEST/' # local path
+from rest_framework import status
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
-def set_apache_grassroots_ownership(path):
-    apache_user = null          
-    grassroots_group = null;
+from .security import HasPhotoReceiverApiKey, safe_path, set_apache_grassroots_ownership
+from .serializers import PhotoSerializer
 
-    try: 
-        apache_user = pwd.getpwnam(settings.USER)
-        grp.getgrnam(settings.GROUP)
-    except Exception as e:
-        print ("error getting user ", e)
+logger = logging.getLogger(__name__)
 
-    if apache_user != null and grassroots_user != null:
-        apache_uid = apache_user.pw_uid
-        grassroots_gid = grassroots_group.gr_gid
-        os.chown(path, apache_uid, grassroots_gid)
+# Reading is open (photos are public through MEDIA_URL anyway); writing needs an API key,
+# see security.py
+READ = [AllowAny]
+WRITE = [HasPhotoReceiverApiKey]
+
+MAX_LIMITS_FILE_BYTES = 1024 * 1024
 
 
 class LatestPhoto(APIView):
-    def get(self, request, subfolder, plot_number):        
-        ##plot_path = os.path.join(BASE_PATH, subfolder, f'photo_plot_{plot_number}_*.jpg')
-        #plot_path = os.path.join(BASE_PATH, subfolder, 'photo_plot_{}_*.jpg'.format(plot_number))
-        # Construct the path including the new intermediate subfolder
-        plot_folder = 'plot_{}'.format(plot_number)
-        plot_path = os.path.join(BASE_PATH, subfolder, plot_folder, 'photo_plot_{}_*.jpg'.format(plot_number))
+    permission_classes = READ
 
-        # Find all photos for the plot
-        photos = glob.glob(plot_path)
+    def get(self, request, subfolder, plot_number):
+        plot_folder = 'plot_{}'.format(plot_number)
+        folder = safe_path(subfolder, plot_folder)
+        # subfolder is a checked plain name, so it cannot add glob wildcards
+        photos = glob.glob(os.path.join(folder, 'photo_plot_{}_*.jpg'.format(plot_number)))
         if not photos:
             raise Http404("No photos found for the plot")
 
-        # Find the most recent photo
-        latest_photo = max(photos, key=os.path.getctime)
-        latest_photo_filename = os.path.basename(latest_photo)
-        photo_url = request.build_absolute_uri(os.path.join(settings.MEDIA_URL, subfolder, plot_folder, latest_photo_filename))
-         # Manually construct the URL
-        #photo_url = 'https://grassroots.tools/' + os.path.join(settings.MEDIA_URL, subfolder, plot_folder, latest_photo_filename)
-
-        print(photo_url)
-        # Serve the photo
-        #return FileResponse(open(latest_photo, 'rb'), content_type='image/jpeg')
+        latest_photo_filename = os.path.basename(max(photos, key=os.path.getctime))
+        photo_url = request.build_absolute_uri(
+            os.path.join(settings.MEDIA_URL, subfolder, plot_folder, latest_photo_filename))
         return JsonResponse({'status': 'success', 'filename': latest_photo_filename, 'url': photo_url})
 
+
 class PhotoUploadView(APIView):
+    permission_classes = WRITE
+
     def post(self, request, format=None):
         serializer = PhotoSerializer(data=request.data)
         if serializer.is_valid():
             serializer.save()
             return Response(serializer.data, status=status.HTTP_201_CREATED)
-        return Response(serializer.errors, status=status.HTTP_400_BAD_BAD_REQUEST)
-    
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
 class PhotoRetrieveView(APIView):
+    permission_classes = READ
+
     def get(self, request, subfolder, photo_name):
-        # Construct the path to the photo        
-        photo_path = os.path.join(BASE_PATH, subfolder, photo_name)
-
-        print ("photo_path", photo_path)
-
-        # Check if the photo exists
-        if os.path.exists(photo_path):
-            # Serve the photo
-            return FileResponse(open(photo_path, 'rb'), content_type='image/jpeg')
-        else:
-            # Photo not found
+        photo_path = safe_path(subfolder, photo_name)
+        content_type = mimetypes.guess_type(photo_path)[0]
+        if not os.path.isfile(photo_path) or content_type not in ('image/jpeg', 'image/png'):
             raise Http404("Photo not found")
+        return FileResponse(open(photo_path, 'rb'), content_type=content_type)
 
 
 class LimitsFileRetrieve(APIView):
+    permission_classes = READ
+
     def get(self, request, subfolder):
-        # Construct the path to the limits.json file
-        #base_path = '/opt/apache/htdocs/field_trial_data/APItest/'
-        subfolder_path = os.path.join(BASE_PATH, subfolder)
-
-        # Check if the subfolder exists, if not create it
-        if not os.path.exists(subfolder_path):
-            os.makedirs(subfolder_path)
-            set_apache_grassroots_ownership(subfolder_path)
-
-        limits_file_path = os.path.join(BASE_PATH, subfolder, 'limits.json')
-
-        # Check if the limits.json file exists
-        if os.path.exists(limits_file_path):
-            set_apache_grassroots_ownership(limits_file_path)
-            # Serve the limits.json file
-            return FileResponse(open(limits_file_path, 'rb'), content_type='application/json')
-        else:
-            # File not found
+        limits_file_path = safe_path(subfolder, 'limits.json')
+        if not os.path.isfile(limits_file_path):
             raise Http404("limits.json not found")
+        return FileResponse(open(limits_file_path, 'rb'), content_type='application/json')
+
+
+def _limit_value(value):
+    if value is None or (isinstance(value, (int, float)) and not isinstance(value, bool)):
+        return value
+    if isinstance(value, str):
+        try:
+            return float(value) if value.strip() else None
+        except ValueError:
+            pass
+    raise ValueError("min and max must be numbers")
+
 
 class LimitsFileUpdate(APIView):
+    permission_classes = WRITE
+
     def post(self, request, subfolder):
-        subfolder_path = os.path.join(BASE_PATH, subfolder)
-
-        # Ensure the subfolder exists, create it if not
-        if not os.path.exists(subfolder_path):
-            os.makedirs(subfolder_path)
-            # Set ownership of the new directory
-            set_apache_grassroots_ownership(subfolder_path)
-
-        limits_file_path = os.path.join(subfolder_path, 'limits.json')
-
+        # Expects one trait per request, e.g. {"PH_M_cm": {"min": 10, "max": 200}}
         try:
-            # Assuming the data contains the trait key dynamically, like {'PH_M_cm': {'min': value, 'max': value}}
-            trait_key = list(request.data.keys())[0]  # Get the first (and only) key, assuming one trait per request
+            if len(request.data) != 1:
+                raise ValueError("send exactly one trait")
+            trait_key = next(iter(request.data.keys()))
             data = request.data.get(trait_key)
-            min_value = data.get('min')
-            max_value = data.get('max')
+            if not isinstance(trait_key, str) or not trait_key.strip() or len(trait_key) > 100:
+                raise ValueError("invalid trait name")
+            if isinstance(data, str):   # form-encoded requests carry the limits as JSON text
+                data = json.loads(data)
+            if not isinstance(data, dict):
+                raise ValueError("the trait's value must be an object with min and max")
+            min_value, max_value = _limit_value(data.get('min')), _limit_value(data.get('max'))
+        except (ValueError, TypeError, AttributeError) as e:
+            return JsonResponse({'error': f'Invalid limits: {e}'}, status=status.HTTP_400_BAD_REQUEST)
 
-            # Initialize or update the limits.json file
-            if not os.path.exists(limits_file_path):
-                limits = {trait_key: {'min': min_value, 'max': max_value}}
-            else:
+        subfolder_path = safe_path(subfolder)
+        limits_file_path = safe_path(subfolder, 'limits.json')
+        try:
+            if not os.path.exists(subfolder_path):
+                os.makedirs(subfolder_path)
+                set_apache_grassroots_ownership(subfolder_path)
+
+            limits = {}
+            if os.path.isfile(limits_file_path) and os.path.getsize(limits_file_path) <= MAX_LIMITS_FILE_BYTES:
                 with open(limits_file_path, 'r') as file:
                     limits = json.load(file)
+                if not isinstance(limits, dict):
+                    limits = {}
+            limits[trait_key] = {'min': min_value, 'max': max_value}
 
-                # Update the specific trait's limits
-                if trait_key in limits:
-                   limits[trait_key]['min'] = min_value
-                   limits[trait_key]['max'] = max_value
-                else:
-                   limits[trait_key] = {'min': min_value, 'max': max_value}
-
-            # Write the updated or new limits to the file
             with open(limits_file_path, 'w') as file:
                 json.dump(limits, file, indent=4)
-                set_apache_grassroots_ownership(limits_file_path)
+            set_apache_grassroots_ownership(limits_file_path)
+        except (OSError, ValueError):
+            logger.exception("photo_receiver: could not update %s", limits_file_path)
+            return JsonResponse({'error': 'Could not update the limits'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-            return JsonResponse({'message': f'Limits for {trait_key} updated successfully'}, status=status.HTTP_200_OK)
-        except Exception as e:
-            return JsonResponse({'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return JsonResponse({'message': f'Limits for {trait_key} updated successfully'}, status=status.HTTP_200_OK)
+
 
 class AllowedStudiesView(APIView):
+    permission_classes = READ
+
     def get(self, request):
+        studies_file_path = os.path.join(settings.BASE_DIR, 'Studies_for_app.txt')
+        if not os.path.exists(studies_file_path):
+            return JsonResponse({'error': 'Studies_for_app.txt not found'}, status=404)
         try:
-            # Path to the Studies_for_app.txt file
-            studies_file_path = os.path.join(settings.BASE_DIR, 'Studies_for_app.txt')
-
-            # Check if the file exists
-            if not os.path.exists(studies_file_path):
-                return JsonResponse({'error': 'Studies_for_app.txt not found'}, status=404)
-
-            # Read the file and filter out lines starting with "//"
+            # Ignore blank lines and lines starting with "//"
             with open(studies_file_path, 'r') as file:
                 allowed_studies = [
-                    line.strip() for line in file 
+                    line.strip() for line in file
                     if line.strip() and not line.strip().startswith("//")
                 ]
-
-            return JsonResponse({'allowed_studies': allowed_studies}, status=200)
-        except Exception as e:
-            return JsonResponse({'error': str(e)}, status=500)
+        except OSError:
+            logger.exception("photo_receiver: could not read %s", studies_file_path)
+            return JsonResponse({'error': 'Could not read the allowed studies'}, status=500)
+        return JsonResponse({'allowed_studies': allowed_studies}, status=200)
 
 
 class OnlineCheckView(APIView):
+    permission_classes = READ
+
     def get(self, request):
         response = {
             'django': 'running',  # Explicit confirmation that Django is running
             'mongo': 'unknown'
         }
-
-        # Check MongoDB connection
         try:
             client = MongoClient('mongodb://localhost:27017/', serverSelectionTimeoutMS=1000)
             client.server_info()  # Forces a call to test the connection
             response['mongo'] = 'available'
         except ConnectionFailure:
             response['mongo'] = 'unreachable'
-        except Exception as e:
-            response['mongo'] = f'error: {str(e)}'
-
+        except Exception:
+            logger.exception("photo_receiver: MongoDB check failed")
+            response['mongo'] = 'error'
         return JsonResponse(response)
-

@@ -41,6 +41,7 @@ STATIC_URL = '/static/'
 ```
 
  * **SERVER_URL**: This defines the web address of the Grassroots server that this Django application will be using.
+ * **PHOTO_RECEIVER_API_KEYS**: A list of API keys that the field app must send to upload photos or update plot limits via */photo_receiver/*, as either an `Authorization: Api-Key <key>` or an `X-Api-Key: <key>` header. While it is empty, these uploads are refused. A key can be generated with `python -c "import secrets; print(secrets.token_urlsafe(32))"`. If Django runs under Apache's mod_wsgi, either use the `X-Api-Key` header or add `WSGIPassAuthorization On` so that the `Authorization` header reaches Django.
 
 
 # Usage
