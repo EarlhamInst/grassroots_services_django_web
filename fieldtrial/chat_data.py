@@ -11,6 +11,7 @@ by other front ends (e.g. an MCP server).
 '''
 
 import json
+import re
 import statistics
 from functools import lru_cache
 
@@ -125,19 +126,85 @@ def _study_brief(study):
     })
 
 
-def search_studies(keywords, max_results=10):
-    results = _service_results(gr.search_fieldtrial(keywords))
-    studies = [
-        _study_brief(r["data"]) for r in results
-        if isinstance(r.get("data"), dict) and r["data"].get("@type") == "Grassroots:Study"
-    ]
+# Keep tool results well inside a small model's context window (16K tokens is ~50K chars
+# for the whole conversation)
+MAX_LIST_CHARS = 16000
+
+
+def _fit(items, max_chars):
+    """Return the longest prefix of items whose JSON fits in max_chars (at least one item)."""
+    out, size = [], 0
+    for item in items:
+        size += len(json.dumps(item, default=str)) + 2
+        if out and size > max_chars:
+            break
+        out.append(item)
+    return out
+
+
+def _location_text(study):
+    return _norm(" ".join(str(v) for k, v in (_location(study.get("address")) or {}).items()
+                          if k in ("name", "locality", "region", "country")))
+
+
+# The backend passes keywords to its search engine unescaped: these characters, a leading
+# + - or !, the upper-case operators AND/OR/NOT and queries of more than 16 words make the
+# search fail.
+_SEARCH_BREAKING_CHARS = re.compile(r'[()"^/\[\]{}\\&|]')
+_SEARCH_OPERATORS = {"AND", "OR", "NOT"}
+_SEARCH_MAX_WORDS = 16
+_SEARCH_FILLER_WORDS = {"a", "an", "and", "at", "by", "for", "from", "in", "of", "on", "or", "the", "to", "with"}
+
+
+def clean_keywords(keywords):
+    """Make free text safe for the Grassroots keyword search."""
+    words = _SEARCH_BREAKING_CHARS.sub(" ", keywords or "").split()
+    words = [w.lstrip("+-!") for w in words]   # a leading + - ! is read as an operator
+    words = [w.lower() if w in _SEARCH_OPERATORS else w for w in words if w]
+    if len(words) > _SEARCH_MAX_WORDS:
+        words = [w for w in words if w.strip(",.;").lower() not in _SEARCH_FILLER_WORDS] or words
+    return " ".join(words[:_SEARCH_MAX_WORDS])
+
+
+def search_studies(keywords="", max_results=10, crop=None, location=None, harvest_year=None):
+    """Keyword search, optionally filtered by crop, location and harvest year.
+
+    With empty keywords every study is considered, so the filters alone can answer
+    questions such as "which studies were harvested at Rothamsted in 2020".
+    """
+    results = _service_results(gr.search_fieldtrial(clean_keywords(keywords)))
+    studies = [r["data"] for r in results
+               if isinstance(r.get("data"), dict) and r["data"].get("@type") == "Grassroots:Study"]
+    if crop:
+        studies = [st for st in studies if _norm(crop) in _norm(_name(st.get("current_crop")))]
+    if location:
+        studies = [st for st in studies if _norm(location) in _location_text(st)]
+    if harvest_year:
+        studies = [st for st in studies if str(st.get("harvest_year")) == str(harvest_year).strip()]
+
+    # Studies whose name contains every keyword come first, shortest name first, so a main
+    # study ranks above its sub-studies; otherwise keep the backend's relevance order.
+    wanted = set(_words(clean_keywords(keywords)))
+    if wanted:
+        def name_rank(st):
+            name_words = _words(st.get("so:name"))
+            return (0, len(name_words)) if wanted <= set(name_words) else (1, 0)
+        studies = sorted(studies, key=name_rank)   # stable: ties keep backend order
+
     max_results = max(1, min(int(max_results), 100))
-    return {
+    briefs = _fit([_study_brief(st) for st in studies[:max_results]], MAX_LIST_CHARS)
+    filters = _drop_empty({"crop": crop, "location": location, "harvest_year": harvest_year})
+    result = {
         "query": keywords,
+        "matching": ("studies containing any of the keywords, best match first" if keywords
+                     else "all studies") + (", then filtered" if filters else ""),
         "total_matches": len(studies),
-        "returned": min(len(studies), max_results),
-        "studies": studies[:max_results],
+        "returned": len(briefs),
+        "studies": briefs,
     }
+    if filters:
+        result["filters"] = filters
+    return result
 
 
 @lru_cache(maxsize=4)
@@ -146,6 +213,62 @@ def _get_full_study(study_id):
     if not results or not isinstance(results[0].get("data"), dict):
         raise ChatDataError(f"No study found with id {study_id}")
     return results[0]["data"]
+
+
+_STUDY_ID_RE = re.compile(r"^[0-9a-fA-F]{24}$")
+
+
+def _norm(text):
+    return " ".join(str(text or "").casefold().split())
+
+
+def _words(text):
+    return re.findall(r"\w+", _norm(text))
+
+
+def resolve_study(study):
+    """Accept a study id or a study name and return (study_id, note).
+
+    Names are looked up with the keyword search. An exact (case-insensitive) name match or a
+    single result is used directly. Otherwise, if exactly one of the studies whose name contains
+    every word of the query is shorter than the rest (e.g. a main study rather than its
+    per-population sub-studies), it is used and the note names the alternatives. Anything
+    more ambiguous raises an error listing the candidates.
+    """
+    study = (study or "").strip()
+    if _STUDY_ID_RE.match(study):
+        return study.lower(), None
+    if not study:
+        raise ChatDataError("No study given. Pass a study id or study name.")
+
+    results = search_studies(study, 25)["studies"]
+    exact = [s for s in results if _norm(s.get("name")) == _norm(study)]
+    if len(exact) == 1:
+        return exact[0]["study_id"], None
+    if len(results) == 1:
+        return results[0]["study_id"], None
+    if not results:
+        raise ChatDataError(f"No study matches '{study}'. Try search_studies with other keywords.")
+
+    wanted = set(_words(study))
+    containing = sorted((s for s in results if wanted <= set(_words(s.get("name")))),
+                        key=lambda s: len(_words(s.get("name"))))
+    if containing and (len(containing) == 1
+                       or len(_words(containing[0]["name"])) < len(_words(containing[1]["name"]))):
+        chosen, others = containing[0], containing[1:6]
+        note = f"'{study}' was taken to mean '{chosen['name']}'."
+        if others:
+            note += " Other studies with similar names: " + "; ".join(
+                f"{s['name']} (id {s['study_id']})" for s in others)
+        return chosen["study_id"], note
+
+    candidates = "; ".join(f"{s.get('name')} (id {s['study_id']})" for s in (exact or containing or results)[:8])
+    raise ChatDataError(f"Several studies match '{study}'. Call again with one of these ids: {candidates}")
+
+
+def _load_study(study):
+    study_id, note = resolve_study(study)
+    return study_id, _get_full_study(study_id), note
 
 
 def _phenotype_info(name, entry):
@@ -168,14 +291,11 @@ def _phenotype_info(name, entry):
     })
 
 
-def study_overview(study_id):
-    study = _get_full_study(study_id)
-    brief = _study_brief(study)
-
-    treatments = []
+def _treatment_factors(study):
+    factors = []
     for tf in study.get("treatment_factors") or []:
         treatment = tf.get("treatment") or {}
-        treatments.append(_drop_empty({
+        factors.append(_drop_empty({
             "factor": treatment.get("so:name"),
             "ontology_id": treatment.get("so:sameAs"),
             "levels": [
@@ -183,11 +303,31 @@ def study_overview(study_id):
                 for v in tf.get("values") or []
             ],
         }))
+    return factors
 
-    phenotypes = [
-        _phenotype_info(name, entry)
-        for name, entry in (study.get("phenotypes") or {}).items()
-    ]
+
+# Studies with more accessions than this (e.g. mapping populations) list only a sample
+MAX_OVERVIEW_ACCESSIONS = 40
+# Studies with more phenotypes than this list them without statistics or descriptions
+MAX_DETAILED_PHENOTYPES = 30
+
+
+def study_overview(study):
+    study_id, study, note = _load_study(study)
+    brief = _study_brief(study)
+
+    entries = list((study.get("phenotypes") or {}).items())
+    compact = len(entries) > MAX_DETAILED_PHENOTYPES
+    phenotypes = []
+    for name, entry in entries:
+        info = _phenotype_info(name, entry)
+        if compact:
+            # Studies can measure dozens of traits: list just enough to pick one
+            info = _drop_empty({k: info.get(k) for k in ("variable", "trait", "unit")})
+        elif "trait_description" in info:
+            info["trait_description"] = _short(info["trait_description"], 100)
+        phenotypes.append(info)
+    listed = _fit(phenotypes, MAX_LIST_CHARS // 2)
 
     accessions = [
         {"accession": a.get("so:name"), "plots": a.get("count")}
@@ -217,18 +357,27 @@ def study_overview(study_id):
             "plot_length_m": study.get("plot_length"),
         }),
         "plot_count": len(plots),
-        "treatment_factors": treatments,
-        "phenotypes": phenotypes,
+        "treatment_factors": _treatment_factors(study),
+        "phenotype_count": len(phenotypes),
+        "phenotypes": listed,
         "accession_count": len(accessions),
-        "accessions": accessions[:200],
+        "accessions": accessions if len(accessions) <= MAX_OVERVIEW_ACCESSIONS else accessions[:15],
     }))
-    if len(accessions) > 200:
-        overview["accessions_truncated"] = True
+    if compact or len(listed) < len(phenotypes):
+        overview["phenotypes_note"] = (
+            f"{len(phenotypes)} phenotypes; " + (f"only {len(listed)} are listed, " if len(listed) < len(phenotypes) else "")
+            + "statistics and descriptions omitted to save space. get_phenotype_summary gives full details for any trait.")
+    if len(accessions) > MAX_OVERVIEW_ACCESSIONS:
+        overview["accessions_note"] = (
+            f"Only the first 15 of {len(accessions)} accessions are listed. get_phenotype_summary "
+            "(group_by accession) and get_plot_data (accession filter) cover all of them.")
+    if note:
+        overview["note_about_study"] = note
     return overview
 
 
 def _iter_rows(study):
-    '''Yield one flat record per non-discarded plot row.'''
+    """Yield one flat record per non-discarded plot row."""
     for plot in study.get("plots") or []:
         for row in plot.get("rows") or []:
             if row.get("discard"):
@@ -257,27 +406,83 @@ def _iter_rows(study):
             }
 
 
-def _resolve_phenotype(study, phenotype):
-    '''Match a user/model supplied phenotype name to the study's variable names.'''
+# Summarise every matching variable when a trait name matches up to this many
+MAX_PHENOTYPE_MATCHES = 3
+
+
+def _phenotype_choices(study, names):
+    available = study.get("phenotypes") or {}
+    return "; ".join(
+        f"{n} ({', '.join(str(v) for k, v in _phenotype_info(n, available.get(n)).items() if k in ('trait', 'method', 'unit'))})"
+        for n in names
+    )
+
+
+def _resolve_phenotypes(study, phenotype):
+    """Match a variable or trait name to the study's phenotype variables.
+
+    Returns a list: one variable for an exact match, or every variable whose name or
+    trait matches (up to MAX_PHENOTYPE_MATCHES), e.g. "grain yield" can match yields
+    at 85% and 100% dry matter.
+    """
     available = study.get("phenotypes") or {}
     if phenotype in available:
-        return phenotype
-    wanted = phenotype.strip().lower()
+        return [phenotype]
+    wanted = _norm(phenotype)
     for name in available:
-        if name.lower() == wanted:
-            return name
+        if _norm(name) == wanted:
+            return [name]
+
+    words = wanted.split()
+    infos = {name: _phenotype_info(name, entry) for name, entry in available.items()}
+
+    def text(name, *keys):
+        return _norm(" ".join(str(infos[name].get(k, "")) for k in keys))
+
+    # Most precise first: phrase in the trait name, all words in the trait name,
+    # phrase in the variable name, then all words anywhere (trait, variable, method)
+    tiers = [
+        lambda n: wanted in text(n, "trait"),
+        lambda n: all(w in text(n, "trait") for w in words),
+        lambda n: wanted in _norm(n),
+        lambda n: all(w in text(n, "trait", "variable", "method") for w in words),
+    ]
     matches = []
-    for name, entry in available.items():
-        trait = ((((entry or {}).get("definition") or {}).get("trait") or {}).get("so:name") or "")
-        if wanted in name.lower() or (trait and wanted in trait.lower()):
-            matches.append(name)
-    if len(matches) == 1:
-        return matches[0]
+    for tier in tiers:
+        matches = [n for n in available if words and tier(n)]
+        if matches:
+            break
+    if 0 < len(matches) <= MAX_PHENOTYPE_MATCHES:
+        return matches
     if matches:
         raise ChatDataError(
-            f"'{phenotype}' matches several variables, pick one: {', '.join(matches)}")
+            f"'{phenotype}' matches {len(matches)} variables; call again with one of: "
+            + _phenotype_choices(study, matches))
     raise ChatDataError(
-        f"No phenotype '{phenotype}' in this study. Available: {', '.join(available)}")
+        f"No phenotype '{phenotype}' in this study. Available: " + _phenotype_choices(study, list(available)))
+
+
+def _resolve_treatment(study, treatment):
+    """Map a treatment label or value (e.g. "N200" or "200kg N/ha") to the plot labels it covers."""
+    if not treatment:
+        return None
+    wanted = _norm(treatment).replace(" ", "")
+    levels = [lvl for tf in _treatment_factors(study) for lvl in tf.get("levels", [])]
+    labels = {
+        lvl["label"] for lvl in levels
+        if lvl.get("label") and wanted in (_norm(lvl.get("label")).replace(" ", ""),
+                                           _norm(lvl.get("value")).replace(" ", ""))
+    }
+    if labels:
+        return {_norm(label) for label in labels}
+    available = ", ".join(
+        f"{lvl.get('label')} ({lvl.get('value')})" if lvl.get("value") else str(lvl.get("label"))
+        for lvl in levels)
+    raise ChatDataError(f"No treatment level '{treatment}' in this study. Levels: {available or 'none'}")
+
+
+def _has_treatment(rec, labels):
+    return labels is None or bool(labels & {_norm(t) for t in rec["treatments"]})
 
 
 def _numeric(values):
@@ -290,25 +495,23 @@ def _numeric(values):
     return out
 
 
-def phenotype_summary(study_id, phenotype, group_by="accession"):
-    study = _get_full_study(study_id)
-    variable = _resolve_phenotype(study, phenotype)
-
+def _group_rows(study, variable, group_by, labels, limit):
     groups = {}
     for rec in _iter_rows(study):
+        if not _has_treatment(rec, labels):
+            continue
         values = [o["value"] for o in rec["observations"].get(variable, [])]
         if not values:
             continue
         if group_by == "accession":
-            keys = [rec["accession"] or "unknown"]
+            key = rec["accession"] or "unknown"
         elif group_by == "treatment":
-            keys = [" + ".join(rec["treatments"]) or "none"]
+            key = " + ".join(rec["treatments"]) or "none"
         elif group_by == "accession_and_treatment":
-            keys = [f"{rec['accession'] or 'unknown'} | {' + '.join(rec['treatments']) or 'none'}"]
+            key = f"{rec['accession'] or 'unknown'} | {' + '.join(rec['treatments']) or 'none'}"
         else:
-            keys = ["all plots"]
-        for k in keys:
-            groups.setdefault(k, []).extend(values)
+            key = "all plots"
+        groups.setdefault(key, []).extend(values)
 
     rows = []
     for key, values in groups.items():
@@ -330,32 +533,44 @@ def phenotype_summary(study_id, phenotype, group_by="accession"):
 
     rows.sort(key=lambda r: r.get("mean", float("-inf")), reverse=True)
     info = _phenotype_info(variable, (study.get("phenotypes") or {}).get(variable))
-    return {
+    info.pop("statistics", None)   # study-wide statistics would be misleading next to filtered groups
+    result = {"phenotype": info, "group_count": len(rows), "groups": rows[:limit]}
+    if len(rows) > limit:
+        result["groups_truncated"] = True
+    return result
+
+
+def phenotype_summary(study, phenotype, group_by="accession", treatment=None):
+    study_id, study, note = _load_study(study)
+    variables = _resolve_phenotypes(study, phenotype)
+    labels = _resolve_treatment(study, treatment)
+    limit = 150 if len(variables) == 1 else 60
+    return _drop_empty({
         "study_id": study_id,
         "study_name": study.get("so:name"),
-        "phenotype": info,
-        "group_by": group_by,
-        "group_count": len(rows),
-        "groups": rows[:150],
-        "groups_truncated": len(rows) > 150,
         "link": f"[{study.get('so:name')}]({study_path(study_id)})",
-    }
+        "treatment_filter": treatment,
+        "group_by": group_by,
+        "note_about_study": note,
+        "summaries": [_group_rows(study, v, group_by, labels, limit) for v in variables],
+    })
 
 
 # Keep plot listings small enough for models with short context windows
 PLOT_DATA_MAX_CHARS = 20000
 
 
-def plot_data(study_id, phenotypes=None, accession=None, treatment=None, limit=50):
-    study = _get_full_study(study_id)
-    variables = [_resolve_phenotype(study, p) for p in phenotypes or []]
+def plot_data(study, phenotypes=None, accession=None, treatment=None, limit=50):
+    study_id, study, note = _load_study(study)
+    variables = [v for p in phenotypes or [] for v in _resolve_phenotypes(study, p)]
+    labels = _resolve_treatment(study, treatment)
     limit = max(1, min(int(limit), 300))
 
     matched = []
     for rec in _iter_rows(study):
-        if accession and (rec["accession"] or "").lower() != accession.lower():
+        if accession and _norm(rec["accession"]) != _norm(accession):
             continue
-        if treatment and treatment.lower() not in [t.lower() for t in rec["treatments"]]:
+        if not _has_treatment(rec, labels):
             continue
         if variables:
             rec["observations"] = {v: rec["observations"][v] for v in variables if v in rec["observations"]}
@@ -369,14 +584,33 @@ def plot_data(study_id, phenotypes=None, accession=None, treatment=None, limit=5
             break
         plots.append(rec)
 
+    # Pre-computed statistics over all matching plots, so the model never has to do arithmetic
+    summary = {}
+    for variable in variables or sorted({v for rec in matched for v in rec.get("observations", {})}):
+        nums = _numeric(o["value"] for rec in matched for o in rec.get("observations", {}).get(variable, []))
+        if nums:
+            summary[variable] = {
+                "n": len(nums),
+                "mean": round(statistics.fmean(nums), 4),
+                "min": round(min(nums), 4),
+                "max": round(max(nums), 4),
+            }
+
     result = {
         "study_id": study_id,
         "study_name": study.get("so:name"),
+        "link": f"[{study.get('so:name')}]({study_path(study_id)})",
         "matching_plots": len(matched),
         "returned": len(plots),
         "plots": plots,
-        "link": f"[{study.get('so:name')}]({study_path(study_id)})",
+        # last, so models read it just before answering
+        "summary_of_matching_plots": {
+            v: {**stats, "variable": v, "trait": _phenotype_info(v, (study.get("phenotypes") or {}).get(v)).get("trait")}
+            for v, stats in summary.items()
+        },
     }
+    if note:
+        result["note_about_study"] = note
     if len(plots) < len(matched):
         result["note"] = ("Only some matching plots were returned. Narrow the request with the phenotypes, "
                           "accession or treatment filters, or use get_phenotype_summary for aggregates.")

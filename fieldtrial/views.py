@@ -378,10 +378,12 @@ def search_fieldtrial(request):
 
 '''
 Natural language chatbot over the field trial data
-GET renders the chat page, POST {"messages": [{"role", "content"}, ...]} returns {"reply": markdown}
+GET renders the chat page. POST {"messages": [{"role", "content"}, ...]} streams progress events
+as newline-delimited JSON (see chatbot.py), ending with {"type": "done", "reply": markdown} or
+{"type": "error", "error": message}. Validation failures return a plain JSON error instead.
 '''
 from django.core.cache import cache
-from django.http import JsonResponse
+from django.http import JsonResponse, StreamingHttpResponse
 from django.views.decorators.http import require_http_methods
 
 CHAT_MAX_MESSAGES = 20
@@ -392,7 +394,7 @@ def chat(request):
     if request.method == "GET":
         return render(request, 'fieldtrial/chat.html', {})
 
-    from .chatbot import ask, get_config, ChatbotConfigError   # lazy: the rest of the site works without an LLM SDK
+    from .chatbot import stream, get_config, ChatbotConfigError   # lazy: the rest of the site works without an LLM SDK
 
     try:
         rate_limit = get_config()["RATE_LIMIT_PER_HOUR"]
@@ -425,11 +427,18 @@ def chat(request):
         return JsonResponse({"error": "Too many questions, please try again later."}, status=429)
     cache.set(client_key, count + 1, 3600)
 
-    try:
-        return JsonResponse({"reply": ask(history)})
-    except Exception as e:
-        print(f"chatbot error: {e!r}")
-        message = "The assistant is unavailable right now. Please try again later."
-        if settings.DEBUG:   # show the real cause while developing; never to the public
-            message += f" ({type(e).__name__}: {e})"
-        return JsonResponse({"error": message}, status=502)
+    def events():
+        try:
+            for event in stream(history):
+                yield json.dumps(event) + "\n"
+        except Exception as e:
+            print(f"chatbot error: {e!r}")
+            message = "The assistant is unavailable right now. Please try again later."
+            if settings.DEBUG:   # show the real cause while developing; never to the public
+                message += f" ({type(e).__name__}: {e})"
+            yield json.dumps({"type": "error", "error": message}) + "\n"
+
+    response = StreamingHttpResponse(events(), content_type="application/x-ndjson")
+    response["Cache-Control"] = "no-cache"
+    response["X-Accel-Buffering"] = "no"   # stop proxies such as nginx buffering the stream
+    return response

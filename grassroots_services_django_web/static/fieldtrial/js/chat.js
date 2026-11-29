@@ -50,21 +50,140 @@
             if (examples) examples.style.display = messages.length ? "none" : "";
         }
 
-        function render(role, text) {
-            var div = document.createElement("div");
-            div.className = "gr-chat-msg " + role;
-            if (role === "assistant" && window.marked && window.DOMPurify) {
-                div.innerHTML = window.DOMPurify.sanitize(window.marked.parse(text));
-                div.querySelectorAll("a").forEach(function (a) {
+        function setMarkdown(el, text) {
+            if (window.marked && window.DOMPurify) {
+                el.innerHTML = window.DOMPurify.sanitize(window.marked.parse(text));
+                el.querySelectorAll("a").forEach(function (a) {
                     a.target = "_blank";
                     a.rel = "noopener";
                 });
+            } else {
+                el.textContent = text;
+            }
+        }
+
+        function nearBottom() {
+            return log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+        }
+
+        function render(role, text) {
+            var div = document.createElement("div");
+            div.className = "gr-chat-msg " + role;
+            if (role === "assistant") {
+                setMarkdown(div, text);
             } else {
                 div.textContent = text;
             }
             log.appendChild(div);
             log.scrollTop = log.scrollHeight;
             return div;
+        }
+
+        /* An assistant reply that is still being worked on: progress steps, a current
+           activity line ("Thinking…") and the answer as it streams in. */
+        function createPending() {
+            var div = document.createElement("div");
+            div.className = "gr-chat-msg assistant working";
+            div.innerHTML =
+                '<div class="gr-chat-steps"></div>' +
+                '<div class="gr-chat-activity"><span class="gr-chat-spinner" aria-hidden="true"></span>' +
+                '<span class="gr-chat-activity-text"></span></div>' +
+                '<div class="gr-chat-answer"></div>';
+            var steps = div.querySelector(".gr-chat-steps");
+            var activity = div.querySelector(".gr-chat-activity");
+            var activityText = div.querySelector(".gr-chat-activity-text");
+            var answer = div.querySelector(".gr-chat-answer");
+            var draft = "";
+            var renderQueued = false;
+
+            log.appendChild(div);
+            log.scrollTop = log.scrollHeight;
+
+            function setActivity(text) {
+                activityText.textContent = text;
+                activity.style.display = text ? "" : "none";
+            }
+
+            function renderDraft() {
+                renderQueued = false;
+                var stick = nearBottom();
+                setMarkdown(answer, draft);
+                if (stick) log.scrollTop = log.scrollHeight;
+            }
+
+            setActivity("Thinking…");
+
+            return {
+                status: function (text) {
+                    var step = document.createElement("div");
+                    step.className = "gr-chat-step";
+                    step.textContent = text;
+                    steps.appendChild(step);
+                    setActivity("");   // the newest step line (with its spinner) shows what is happening
+                    steps.classList.add("active");
+                    if (nearBottom()) log.scrollTop = log.scrollHeight;
+                },
+                thinking: function () {
+                    if (!draft) {
+                        steps.classList.remove("active");
+                        setActivity("Thinking…");
+                    }
+                },
+                text: function (chunk) {
+                    if (!draft) {
+                        steps.classList.remove("active");
+                        setActivity("");
+                    }
+                    draft += chunk;
+                    if (!renderQueued) {
+                        renderQueued = true;
+                        window.requestAnimationFrame(renderDraft);
+                    }
+                },
+                discard: function () {
+                    draft = "";
+                    answer.innerHTML = "";
+                    setActivity("Thinking…");
+                },
+                done: function (reply) {
+                    draft = reply;
+                    steps.classList.remove("active");
+                    setActivity("");
+                    setMarkdown(answer, reply);
+                    div.classList.remove("working");
+                    if (nearBottom()) log.scrollTop = log.scrollHeight;
+                },
+                remove: function () { div.remove(); }
+            };
+        }
+
+        /* Read a newline-delimited JSON stream, calling onEvent for each event */
+        function readEvents(res, onEvent) {
+            var reader = res.body.getReader();
+            var decoder = new TextDecoder();
+            var buffer = "";
+
+            function handleLines(final) {
+                var lines = buffer.split("\n");
+                buffer = final ? "" : lines.pop();
+                lines.forEach(function (line) {
+                    if (line.trim()) onEvent(JSON.parse(line));
+                });
+            }
+
+            function pump() {
+                return reader.read().then(function (result) {
+                    if (result.done) {
+                        buffer += decoder.decode();
+                        handleLines(true);
+                        return;
+                    }
+                    buffer += decoder.decode(result.value, { stream: true });
+                    handleLines(false);
+                    return pump();
+                });
+            }
+            return pump();
         }
 
         function renderAll() {
@@ -83,28 +202,53 @@
             render("user", question);
             updateExamples();
             input.value = "";
-            var pending = render("assistant pending", "Searching the field trial data…");
+            var pending = createPending();
+            var answered = false;
+
+            function fail(message) {
+                pending.remove();
+                messages.pop();   // drop the unanswered question so the history stays valid
+                render("error", message);
+            }
 
             fetch(endpoint, {
                 method: "POST",
                 headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
                 body: JSON.stringify({ messages: messages })
             }).then(function (res) {
-                return res.json().catch(function () { return {}; }).then(function (data) {
-                    pending.remove();
-                    if (res.ok && data.reply) {
-                        messages.push({ role: "assistant", content: data.reply });
+                var type = res.headers.get("Content-Type") || "";
+                if (!res.ok || type.indexOf("ndjson") === -1 || !res.body) {
+                    return res.json().catch(function () { return {}; }).then(function (data) {
+                        fail(data.error || ("Request failed (" + res.status + ")"));
+                    });
+                }
+                return readEvents(res, function (event) {
+                    if (answered) return;
+                    if (event.type === "status") {
+                        pending.status(event.text);
+                    } else if (event.type === "thinking") {
+                        pending.thinking();
+                    } else if (event.type === "text") {
+                        pending.text(event.text);
+                    } else if (event.type === "discard") {
+                        pending.discard();
+                    } else if (event.type === "done") {
+                        answered = true;
+                        pending.done(event.reply);
+                        messages.push({ role: "assistant", content: event.reply });
                         saveHistory(messages);
-                        render("assistant", data.reply);
-                    } else {
-                        messages.pop();   // drop the unanswered question so the history stays valid
-                        render("error", data.error || ("Request failed (" + res.status + ")"));
+                    } else if (event.type === "error") {
+                        answered = true;
+                        fail(event.error);
                     }
+                }).then(function () {
+                    if (!answered) fail("The answer was cut off. Please try again.");
                 });
             }).catch(function (e) {
-                pending.remove();
-                messages.pop();
-                render("error", "Could not reach the server: " + e);
+                if (!answered) {
+                    answered = true;
+                    fail("Could not reach the server: " + e);
+                }
             }).then(function () {
                 busy = false;
                 send.disabled = false;
