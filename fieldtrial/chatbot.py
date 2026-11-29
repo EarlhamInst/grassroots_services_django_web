@@ -72,6 +72,19 @@ and understand field trial data held in the Grassroots infrastructure: programme
 studies (one trial at one site in one season), plots, accessions (germplasm/varieties), \
 treatment factors and measured phenotypes.
 
+In Grassroots, a phenotype is a measured variable: when the user asks about phenotypes they mean \
+measured variables (and vice versa). Each measured variable has a variable name (e.g. \
+GrnYld85_Fh_tha), the trait it measures (e.g. grain yield), a measurement method and a unit, and \
+several variables can measure the same trait. So "which phenotypes were measured in this study?" \
+asks for that study's measured variables, and "which phenotypes are there?" asks for the measured \
+variables across all studies. When listing phenotypes, give each variable name with its trait and unit.
+
+A study can define phenotypes that it has no recorded values for (planned measurements that were \
+never taken or never uploaded). Only say a study "measured" or "recorded" a phenotype when the tool \
+results show it has values (a recorded value count above 0, statistics, or plot values). If it has \
+none, say the study defines the phenotype but has no recorded values for it, and give no numbers for \
+it. When a study has a mix, make clear which phenotypes have values and which are only defined.
+
 The most important rule: NEVER invent anything. Every study, name, link, id, accession, trait, \
 value, unit, count, date, place and person in your answer must come from a tool result in this \
 conversation. Never make up placeholders or examples such as "Study 1" or /fieldtrial/study/1234, \
@@ -130,10 +143,14 @@ THINKING_EVENT = {"type": "thinking"}
 
 PAGE_STUDY_NOTE = """
 
-The user is asking from the web page of the study with id {study_id}. When they say "this \
-study", "this trial", "this page", "here" or similar without naming a study, they mean that \
-study: pass {study_id} as the study to the study tools (don't search for it). If earlier messages \
-were about a different study, "this study" still means the one on the current page ({study_id})."""
+The user is asking from the web page of the study with id {study_id}, so that study is the one \
+they are looking at. Any question that doesn't name a study and isn't about studies in general is \
+about that study, whether or not they say "this study", "this trial", "here" or similar. For \
+example "what phenotypes were measured?", "which accessions were grown?" or "what was the highest \
+grain yield?" all mean in study {study_id}: pass {study_id} as the study to the study tools (don't \
+search for it). Only look across all studies when the user asks about other studies or all of \
+Grassroots, e.g. "which studies measured grain yield?". If earlier messages were about a different \
+study, "this study" still means the one on the current page ({study_id})."""
 
 
 def system_prompt(page_study=None):

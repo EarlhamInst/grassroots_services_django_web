@@ -131,6 +131,7 @@ class PageStudyTests(SimpleTestCase):
         prompt = system_prompt(self.STUDY_ID)
         self.assertTrue(prompt.startswith(SYSTEM_PROMPT))
         self.assertIn('"this study"', prompt)
+        self.assertIn("doesn't name a study", prompt)
         self.assertIn(self.STUDY_ID, prompt)
 
     def test_invalid_page_study_is_ignored(self):
@@ -212,5 +213,35 @@ class NoValuesTests(SimpleTestCase):
             summary = chat_data.phenotype_summary("603e290902700f3758557214", "BM_Calc_tha")
             plots = chat_data.plot_data("603e290902700f3758557214", ["BM_Calc_tha"])
         self.assertIn("No phenotype values have been recorded", overview["observations_note"])
+        self.assertIn("not ones it measured", overview["observations_note"])
+        self.assertEqual(overview["phenotypes"][0]["recorded_values"], 0)
         self.assertIn("No values have been recorded", summary["summaries"][0]["note"])
         self.assertIn("No values have been recorded", plots["note"])
+
+
+    def test_overview_separates_defined_and_recorded_phenotypes(self):
+        from . import chat_data
+        study = dict(self.STUDY)
+        study["phenotypes"] = dict(self.STUDY["phenotypes"], GY_Calc_tha={"definition": {
+            "variable": {"so:name": "GY_Calc_tha"}, "trait": {"so:name": "Grain yield"}}})
+        study["plots"] = [{"rows": [{"study_index": 1, "material": {"accession": "Paragon"}, "observations": [
+            {"phenotype": {"variable": "GY_Calc_tha"}, "raw_value": 8.1}]}]}]
+        with mock.patch.object(chat_data, "_load_study",
+                               return_value=("603e290902700f3758557214", study, None)):
+            overview = chat_data.study_overview("603e290902700f3758557214")
+        counts = {p["variable"]: p["recorded_values"] for p in overview["phenotypes"]}
+        self.assertEqual(counts, {"BM_Calc_tha": 0, "GY_Calc_tha": 1})
+        self.assertIn("BM_Calc_tha", overview["observations_note"])
+        self.assertNotIn("GY_Calc_tha", overview["observations_note"])
+
+
+class GenericVariableFilterTests(SimpleTestCase):
+    def test_generic_words_list_all_variables(self):
+        from . import chat_data
+        catalogue = {"GrnYld85_Fh_tha": 3, "PH_M_cm": 2}
+        with mock.patch.object(chat_data, "_variable_catalogue", return_value=catalogue), \
+                mock.patch.object(chat_data, "_describe_variable", side_effect=lambda n, c: {"variable": n}):
+            for words in ("phenotype", "measured variables", "Phenotypes"):
+                result = chat_data.list_measured_variables(words)
+                self.assertIsNone(result["filter"])
+                self.assertEqual(result["total_matches"], 2)

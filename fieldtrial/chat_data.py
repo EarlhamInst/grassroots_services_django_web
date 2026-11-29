@@ -317,6 +317,12 @@ def study_overview(study):
     study_id, study, note = _load_study(study)
     brief = _study_brief(study)
 
+    # A study can define phenotypes that no plot has a value for, so count what was recorded
+    recorded = {}
+    for rec in _iter_rows(study):
+        for variable, values in rec["observations"].items():
+            recorded[variable] = recorded.get(variable, 0) + len(values)
+
     entries = list((study.get("phenotypes") or {}).items())
     compact = len(entries) > MAX_DETAILED_PHENOTYPES
     phenotypes = []
@@ -327,7 +333,9 @@ def study_overview(study):
             info = _drop_empty({k: info.get(k) for k in ("variable", "trait", "unit")})
         elif "trait_description" in info:
             info["trait_description"] = _short(info["trait_description"], 100)
+        info["recorded_values"] = recorded.get(name, 0)
         phenotypes.append(info)
+    without_values = [p["variable"] for p in phenotypes if not p["recorded_values"]]
     listed = _fit(phenotypes, MAX_LIST_CHARS // 2)
 
     # Studies list accessions either as {"so:name", "count"} objects or as plain names
@@ -366,10 +374,17 @@ def study_overview(study):
         "accession_count": len(accessions),
         "accessions": accessions if len(accessions) <= MAX_OVERVIEW_ACCESSIONS else accessions[:15],
     }))
-    if not any(rec["observations"] for rec in _iter_rows(study)):
+    if not recorded:
         overview["observations_note"] = (
             "No phenotype values have been recorded for this study: the phenotypes listed are the variables "
-            "it defines, but no plot has any measurements. " + NO_NUMBERS)
+            "it defines, but no plot has any measurements. Describe them as phenotypes the study defines, "
+            "not ones it measured. " + NO_NUMBERS)
+    elif without_values:
+        overview["observations_note"] = (
+            f"{len(without_values)} of the {len(phenotypes)} phenotypes have no recorded values "
+            f"(recorded_values 0): {', '.join(without_values[:20])}{', …' if len(without_values) > 20 else ''}. "
+            "The study defines them but did not record any measurements for them, so describe them as defined "
+            "but not measured, and give no values for them.")
     if compact or len(listed) < len(phenotypes):
         overview["phenotypes_note"] = (
             f"{len(phenotypes)} phenotypes; " + (f"only {len(listed)} are listed, " if len(listed) < len(phenotypes) else "")
@@ -752,11 +767,20 @@ def _describe_variable(name, studies=None):
                         "studies_measuring_it": studies})
 
 
+# Words that describe variables in general rather than naming any of them
+_GENERIC_VARIABLE_WORDS = {
+    "phenotype", "phenotypes", "variable", "variables", "measured", "measurement", "measurements",
+    "trait", "traits", "observation", "observations", "all", "any", "list", "the", "of",
+}
+
+
 def list_measured_variables(contains=None, max_results=60):
     """Measured variables in use, optionally filtered by name or trait, with their trait, unit
     and how many studies measured each."""
     catalogue = _variable_catalogue()
     names = sorted(catalogue, key=lambda n: (-catalogue[n], n))
+    if contains and not (set(re.findall(r"\w+", contains.lower())) - _GENERIC_VARIABLE_WORDS):
+        contains = None   # "phenotypes", "measured variables" etc. mean all of them, not a name to match
     if contains:
         tiers = _rank_variables(contains, names)
         best = min(tiers.values(), default=None)
