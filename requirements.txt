@@ -27,6 +27,8 @@ seaborn==0.13.2
 six==1.16.0
 sqlparse==0.6.1
 tenacity==8.5.0
-typing_extensions==4.12.2
+typing_extensions==4.16.0
 tzdata==2024.1
 urllib3==2.8.0
+anthropic==2.14.0
+# openai  # optional: only needed when CHATBOT["PROVIDER"] is "openai" (OpenAI, Ollama, vLLM, LM Studio...)

@@ -374,3 +374,71 @@ def search_fieldtrial(request):
     return HttpResponse(response_json)
 
 
+
+
+'''
+Natural language chatbot over the field trial data
+GET renders the chat page. POST {"messages": [{"role", "content"}, ...]} streams progress events
+as newline-delimited JSON (see chatbot.py), ending with {"type": "done", "reply": markdown} or
+{"type": "error", "error": message}. Validation failures return a plain JSON error instead.
+'''
+from django.core.cache import cache
+from django.http import JsonResponse, StreamingHttpResponse
+from django.views.decorators.http import require_http_methods
+
+CHAT_MAX_MESSAGES = 20
+CHAT_MAX_CHARS = 4000
+
+@require_http_methods(["GET", "POST"])
+def chat(request):
+    if request.method == "GET":
+        return render(request, 'fieldtrial/chat.html', {})
+
+    from .chatbot import stream, get_config, ChatbotConfigError   # lazy: the rest of the site works without an LLM SDK
+
+    try:
+        rate_limit = get_config()["RATE_LIMIT_PER_HOUR"]
+    except ChatbotConfigError as e:
+        print(f"chatbot configuration error: {e}")
+        message = "The assistant is not configured correctly."
+        if settings.DEBUG:
+            message += f" ({e})"
+        return JsonResponse({"error": message}, status=500)
+
+    try:
+        body = json.loads(request.body)
+        history = [
+            {"role": m["role"], "content": str(m["content"])[:CHAT_MAX_CHARS]}
+            for m in body.get("messages", [])
+            if m.get("role") in ("user", "assistant") and m.get("content")
+        ][-CHAT_MAX_MESSAGES:]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return JsonResponse({"error": "Invalid request"}, status=400)
+
+    while history and history[0]["role"] != "user":
+        history.pop(0)
+    if not history or history[-1]["role"] != "user":
+        return JsonResponse({"error": "No question supplied"}, status=400)
+
+    client_key = "chatbot-rate:" + (request.META.get("HTTP_X_FORWARDED_FOR", "").split(",")[0].strip()
+                                    or request.META.get("REMOTE_ADDR", "unknown"))
+    count = cache.get(client_key, 0)
+    if rate_limit and count >= rate_limit:
+        return JsonResponse({"error": "Too many questions, please try again later."}, status=429)
+    cache.set(client_key, count + 1, 3600)
+
+    def events():
+        try:
+            for event in stream(history):
+                yield json.dumps(event) + "\n"
+        except Exception as e:
+            print(f"chatbot error: {e!r}")
+            message = "The assistant is unavailable right now. Please try again later."
+            if settings.DEBUG:   # show the real cause while developing; never to the public
+                message += f" ({type(e).__name__}: {e})"
+            yield json.dumps({"type": "error", "error": message}) + "\n"
+
+    response = StreamingHttpResponse(events(), content_type="application/x-ndjson")
+    response["Cache-Control"] = "no-cache"
+    response["X-Accel-Buffering"] = "no"   # stop proxies such as nginx buffering the stream
+    return response
