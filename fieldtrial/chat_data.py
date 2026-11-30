@@ -666,19 +666,31 @@ def plot_data(study, phenotypes=None, accession=None, treatment=None, limit=50):
     return result
 
 
+def search_terms(text):
+    """The search box's terms: text split on commas, trimmed, lower case, without blanks."""
+    return [t for t in (part.strip().lower() for part in str(text or "").split(",")) if t]
+
+
 def match_plots(study, text):
-    """Plots whose accession contains text (case-insensitive), the same rule as the search box
-    on the study's plots page. Discarded plots match the text "discard", as they do there."""
+    """Plots whose accession contains any of the comma-separated terms in text (case-insensitive),
+    the same rule as the search box on the study's plots page. Discarded plots match the text
+    "discard", as they do there."""
     study_id, study, note = _load_study(study)
-    query = (text or "").strip().lower()
+    terms = search_terms(text)
     accessions, matched = {}, 0
+    term_plots = {t: 0 for t in terms}
     for plot in study.get("plots") or []:
+        hit_terms = set()
         for row in plot.get("rows") or []:
             accession = "discard" if row.get("discard") else (row.get("material") or {}).get("accession")
-            if accession and query in str(accession).lower():
-                matched += 1
-                accessions[accession] = accessions.get(accession, 0) + 1
-                break
+            hits = [t for t in terms if accession and t in str(accession).lower()]
+            if hits:
+                if not hit_terms:
+                    matched += 1
+                    accessions[accession] = accessions.get(accession, 0) + 1
+                hit_terms.update(hits)
+        for t in hit_terms:
+            term_plots[t] += 1
     result = {
         "study_id": study_id,
         "search_text": text,
@@ -686,16 +698,24 @@ def match_plots(study, text):
         "matching_accessions": [{"accession": a, "plots": n}
                                 for a, n in sorted(accessions.items(), key=lambda x: (-x[1], x[0]))[:20]],
     }
+    if len(terms) > 1:
+        result["plots_per_search_term"] = term_plots
     if len(accessions) > 20:
         result["note"] = f"{len(accessions)} accessions match; only the 20 with the most plots are listed."
-    if not matched:
+    unmatched = [t for t in terms if not term_plots[t]]
+    if unmatched:
         names = {str((row.get("material") or {}).get("accession"))
                  for plot in study.get("plots") or [] for row in plot.get("rows") or []
                  if (row.get("material") or {}).get("accession")}
-        close = difflib.get_close_matches(query, {n.lower(): n for n in names}, n=8, cutoff=0.6)
         lookup = {n.lower(): n for n in names}
-        result["note"] = (f"No plot in this study has an accession containing '{text}', so nothing was "
-                          "highlighted." + (f" Similar accessions: {', '.join(lookup[c] for c in close)}." if close else ""))
+        notes = []
+        for t in unmatched:
+            close = difflib.get_close_matches(t, lookup, n=8, cutoff=0.6)
+            notes.append(f"No plot in this study has an accession containing '{t}'"
+                         + (f" (similar accessions: {', '.join(lookup[c] for c in close)})" if close else "") + ".")
+        if not matched:
+            notes.append("Nothing was highlighted.")
+        result["note"] = " ".join(notes) + (" " + result["note"] if "note" in result else "")
     if note:
         result["note_about_study"] = note
     return result

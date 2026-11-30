@@ -162,11 +162,13 @@ PAGE_VIEW_NOTES = {
     "plots": """
 
 The page shows the plot layout of study {study_id}. When the user asks to show, find, highlight or \
-locate the plots of an accession (e.g. "show me the plots with Champion" or "where is Paragon?"), \
-call highlight_plots with the accession name: it highlights the matching plots on the page, just \
-like the page's search box. Then say how many plots were highlighted and for which accessions; if \
-none matched, say so and mention any similar accessions it returned. To remove the highlighting, \
-call it without an accession.""",
+locate the plots of one or more accessions (e.g. "show me the plots with Champion" or "highlight \
+RIL116 and Garcia"), call highlight_plots once with all of the accession names in its accessions \
+list: it highlights the matching plots on the page, just like the page's search box. Each call \
+replaces the previous highlighting, so never split several accessions over separate calls. Then say \
+how many plots were highlighted and for which accessions; if any accession matched nothing, say so \
+and mention any similar accessions it returned. To remove the highlighting, call it without \
+accessions.""",
 }
 
 

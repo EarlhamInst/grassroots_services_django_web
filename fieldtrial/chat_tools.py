@@ -259,32 +259,52 @@ PAGE_TOOLS = {
             "name": "highlight_plots",
             "description": (
                 "Highlight plots in the plot layout on the page the user is looking at, exactly as if "
-                "they had typed the text into the page's plot search box: every plot whose accession "
-                "contains the text (case-insensitive) is highlighted. Use it when the user asks to show, "
-                "find, highlight or locate plots of an accession, e.g. 'show me the plots with Champion' "
-                "or 'where is Paragon?'. Returns how many plots were highlighted and which accessions "
-                "matched. Call it with no accession to clear the highlighting."
+                "they had typed the accessions into the page's plot search box: every plot whose accession "
+                "contains any of the given texts (case-insensitive) is highlighted. Use it when the user asks "
+                "to show, find, highlight or locate plots of one or more accessions, e.g. 'show me the plots "
+                "with Champion' or 'highlight RIL116 and Garcia'. When several accessions are asked for, pass "
+                "them all in one call: each call replaces the previous highlighting. Returns how many plots "
+                "were highlighted and which accessions matched. Call it with no accessions to clear the "
+                "highlighting."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "accession": {
-                        "type": "string",
-                        "description": 'Accession name or part of one, e.g. "Champion". Leave out to clear.',
+                    "accessions": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": 'Accession names or parts of them, e.g. ["RIL116", "Garcia"]. '
+                                       "Leave out to clear.",
                     },
                 },
                 "required": [],
                 "additionalProperties": False,
             },
-            "page_handler": lambda study_id, args: _highlight_plots(study_id, (args.get("accession") or "").strip()),
-            "progress": lambda args: (f"Highlighting plots with {_quoted(args['accession'])}"
-                                      if args.get("accession") else "Clearing the highlighted plots"),
+            "page_handler": lambda study_id, args: _highlight_plots(study_id, _accessions(args)),
+            "progress": lambda args: (f"Highlighting plots with {', '.join(_quoted(a) for a in _accessions(args))}"
+                                      if _accessions(args) else "Clearing the highlighted plots"),
         },
     ],
 }
 
 
-def _highlight_plots(study_id, text):
+def _accessions(args):
+    """The accessions to highlight: a list, or a comma-separated string, without blanks or repeats."""
+    value = args.get("accessions")
+    if isinstance(value, str):
+        value = value.split(",")
+    terms, seen = [], set()
+    for a in value or []:
+        a = str(a).replace(",", " ").strip()
+        if a and a.lower() not in seen:
+            seen.add(a.lower())
+            terms.append(a)
+    return terms
+
+
+def _highlight_plots(study_id, accessions):
+    # the page's search box treats commas as "or"
+    text = ", ".join(accessions)
     action = {"type": "page_action", "action": "search_plots", "text": text}
     if not text:
         return {"highlighting": "cleared"}, action

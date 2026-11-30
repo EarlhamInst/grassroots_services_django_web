@@ -2110,15 +2110,18 @@ function generate_treatments_html(experimental_area_json) {
 }
 
 /**
- * Search plots accessions with a given string from the page form input
- *
+ * Search plots accessions with a given string from the page form input.
+ * Several accessions can be given separated by commas, e.g. "RIL116, Garcia",
+ * and a plot is highlighted if its accession contains any of them.
  */
 function filter_plot() {
     $('.plot').css('background-color', '#ABEBC6');
     $('#filter_result').html('');
     var result = 0;
-    var searchStr = $('#searchPlotsInput').val().toLowerCase();
-    if (searchStr !== '') {
+    var searchTerms = $('#searchPlotsInput').val().toLowerCase().split(',')
+        .map(function (t) { return t.trim(); })
+        .filter(function (t) { return t !== ''; });
+    if (searchTerms.length > 0) {
         for (i = 0; i < plot_json.length; i++) {
             // var bool = false;
             const plotId = plot_json[i]['_id']['$oid'];
@@ -2135,7 +2138,7 @@ function filter_plot() {
                 }
 
                 if (accession != undefined) {
-                    if (searchStr === accession || accession.includes(searchStr)) {
+                    if (searchTerms.some(function (t) { return accession.includes(t); })) {
                         // bool = true;
                         $('#' + plotId).css('background-color', '#2ECC40');
                         result++;

@@ -267,16 +267,40 @@ class HighlightPlotsTests(SimpleTestCase):
     def test_matches_like_the_search_box(self):
         from .chat_tools import run_page_tool
         with self._patch():
-            content, is_error, action = run_page_tool("highlight_plots", {"accession": "champ"}, self.STUDY_ID, "plots")
+            content, is_error, action = run_page_tool("highlight_plots", {"accessions": ["champ"]}, self.STUDY_ID, "plots")
         result = json.loads(content)
         self.assertFalse(is_error)
         self.assertEqual(result["highlighted_plots"], 2)
         self.assertEqual(action, {"type": "page_action", "action": "search_plots", "text": "champ"})
 
+    def test_highlights_several_accessions_at_once(self):
+        from .chat_tools import run_page_tool
+        with self._patch():
+            content, is_error, action = run_page_tool(
+                "highlight_plots", {"accessions": ["Champion", "Paragon"]}, self.STUDY_ID, "plots")
+        result = json.loads(content)
+        self.assertFalse(is_error)
+        self.assertEqual(result["highlighted_plots"], 3)
+        self.assertEqual(result["plots_per_search_term"], {"champion": 2, "paragon": 1})
+        self.assertNotIn("note", result)
+        # the page's search box treats commas as "or"
+        self.assertEqual(action, {"type": "page_action", "action": "search_plots", "text": "Champion, Paragon"})
+
+    def test_reports_an_accession_that_matched_nothing(self):
+        from .chat_tools import run_page_tool
+        with self._patch():
+            content, is_error, action = run_page_tool(
+                "highlight_plots", {"accessions": ["Champion", "Paragn"]}, self.STUDY_ID, "plots")
+        result = json.loads(content)
+        self.assertEqual(result["highlighted_plots"], 2)
+        self.assertIn("'paragn'", result["note"])
+        self.assertIn("Paragon", result["note"])
+        self.assertEqual(action["text"], "Champion, Paragn")
+
     def test_no_match_highlights_nothing(self):
         from .chat_tools import run_page_tool
         with self._patch():
-            content, is_error, action = run_page_tool("highlight_plots", {"accession": "Paragn"}, self.STUDY_ID, "plots")
+            content, is_error, action = run_page_tool("highlight_plots", {"accessions": ["Paragn"]}, self.STUDY_ID, "plots")
         result = json.loads(content)
         self.assertEqual(result["highlighted_plots"], 0)
         self.assertIn("Paragon", result["note"])
@@ -293,7 +317,7 @@ class HighlightPlotsTests(SimpleTestCase):
         self.assertNotIn("highlight_plots", [t["name"] for t in tools_for(None)])
         self.assertIn("highlight_plots", [t["name"] for t in tools_for("plots")])
         for study_id, view in ((self.STUDY_ID, None), (None, "plots")):
-            _, is_error, action = run_page_tool("highlight_plots", {"accession": "x"}, study_id, view)
+            _, is_error, action = run_page_tool("highlight_plots", {"accessions": ["x"]}, study_id, view)
             self.assertTrue(is_error)
             self.assertIsNone(action)
 
