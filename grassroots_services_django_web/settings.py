@@ -134,7 +134,7 @@ USE_TZ = True
 
 # The filesystem path to where the static files
 # that DJango uses will be installed
-STATIC_ROOT = "/opt/apache/htdocs/static/"
+STATIC_ROOT = "/opt/grassroots/apache/htdocs/static/"
 
 # The web address to access the static files
 STATIC_URL = '/static/'

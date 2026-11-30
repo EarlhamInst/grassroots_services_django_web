@@ -21,7 +21,9 @@ urlpatterns = [
     path('private/ajax/get_one_service/', views.private_single_service_ajax),
     path('private/ajax/interact_backend/', views.private_interact_with_apache),
     re_path(r'private/(?P<service_alt_name>[A-z0-9-\w%]+)$', views.private_single_service),
-
+    #re_path(r'private/(?P<service_alt_name>[A-z0-9-\w%]+)$', views.read_metadata),
+    #re_path(r'private/(?P<service_alt_name>[A-z0-9-\w%]+)$', views.service_form_view, name="service_form"),
+    path("private/autopopulate/",views.service_autopopulate_view,name="service_autopopulate",),
     path('queen/', views.queen_index),
     path('queen/ajax/get_all_services/', views.queen_index_ajax),
     path('queen/ajax/get_one_service/', views.queen_single_service_ajax),

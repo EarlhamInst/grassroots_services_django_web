@@ -301,12 +301,19 @@ function produceFieldtrialTable(data, type_param) {
             },
             {
                 title: "Field Trial",
-                "render": function (data, type, full, meta) {
-                    var ft_name = SafePrint(full['parent_field_trial']['so:name']);
+                render: function (data, type, full, meta) {
+
+                    var ft_name = "";
+
                     if (full['parent_field_trial'] !== undefined) {
+
                         var ftId = full['parent_field_trial']['_id']['$oid'];
-                        ft_name = '<a href="' + root_dir + 'fieldtrial/' + ftId + '" target="_blank">' + full['parent_field_trial']['so:name'] + '</a>';
+                        var name = SafePrint(full['parent_field_trial']['so:name']);
+
+                        ft_name = '<a href="' + root_dir + 'fieldtrial/' + ftId +
+                                '" target="_blank">' + name + '</a>';
                     }
+
                     return ft_name;
                 }
             },

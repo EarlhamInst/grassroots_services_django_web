@@ -420,6 +420,7 @@ function populateService(service_altname) {
             data: post_data,
             dataType: "json",
             success: function (json) {
+                console.log('Fred added '+json);
                 populate_page_with_json(json, false);
             }
         });
@@ -2539,6 +2540,7 @@ function display_result(json) {
                             for (j = 0; j < gs_results.length; j++) {
                                 var this_result = gs_results[j];
                                 var type_description = this_result['data']['type_description'];
+                                console.log('Fred added description ', type_description);
                                 if (this_facet_name === type_description) {
                                     grassroots_search_html.push('<tr><td>');
                                     grassroots_search_html.push(format_grassroots_search_result(this_result));

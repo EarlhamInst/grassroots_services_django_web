@@ -34,7 +34,7 @@ from .grassroots_csv import create_CSV
 # path to the local directory where the images are stored. Currently in the apache directory
 local_base_path = settings.MEDIA_ROOT  
 # url to access the images from the web. grassroots.tools/media or grassroots.tools/beta/media
-web_base_url = settings.PHOTO_URL_SERVER.rstrip('/') + '/' + settings.MEDIA_URL.lstrip('/') 
+web_base_url = getattr(settings, 'PHOTO_URL_SERVER', getattr(settings, 'BASE_URL', '')).rstrip('/') + '/' + settings.MEDIA_URL.lstrip('/') 
 
 '''
 Field trial index page request, pre-load the template
@@ -62,7 +62,7 @@ One study page request
 '''
 def single_study(request, study_id):
    # base_url="https://grassroots.tools"
-    base_url=settings.BASE_URL
+    base_url=getattr(settings, 'BASE_URL', '')
     
     print (settings)
     study = get_study(study_id)
@@ -260,5 +260,4 @@ def search_fieldtrial(request):
     data = request.POST.get('search_str', False)
     response_json = search_fieldtrial(data)
     return HttpResponse(response_json)
-
 

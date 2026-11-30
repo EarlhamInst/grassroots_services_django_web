@@ -20,9 +20,9 @@ def get_all_services (request, path):
 Get one service with an alternative name
 returns JSON from backend and send to the model
 '''
-def get_service(service_alt_name, str):
+def get_service(request,service_alt_name, path):
     req_json = {"services": [{"so:alternateName": service_alt_name}], "operations": {"operation": "get_named_service"}}
-    result = call_grassroots_server (request, req_json, path)
+    result = call_grassroots_server (request, req_json,path)
 
     return result
 
