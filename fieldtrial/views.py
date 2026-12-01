@@ -79,6 +79,7 @@ def single_study(request, study_id):
         treatment_factors = study_json ['treatment_factors'] # for CSV
 
     full_path = base_url + request.get_full_path ()
+    full_path = full_path.replace ("//", "/")
     print ("full path: ", full_path)
     
     ft_id         = study_json['parent_field_trial']['_id']['$oid']
