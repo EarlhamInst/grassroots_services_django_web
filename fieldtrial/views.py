@@ -78,7 +78,7 @@ def single_study(request, study_id):
     if  'treatment_factors' in study_json:
         treatment_factors = study_json ['treatment_factors'] # for CSV
 
-    full_path=request.build_absolute_uri()
+    full_path = base_url + request.get_full_path ()
     print ("full path: ", full_path)
     
     ft_id         = study_json['parent_field_trial']['_id']['$oid']
