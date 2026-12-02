@@ -181,6 +181,8 @@ One study's plots page request
 def single_plot(request, plot_id):
     plot = get_plot(plot_id)
     res_json = json.loads(plot)
+    
+    
     study_data = res_json ['results'][0]['results'][0]['data']
 
     study_name = study_data ['so:name']

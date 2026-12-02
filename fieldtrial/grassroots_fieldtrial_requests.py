@@ -201,7 +201,8 @@ def get_plot(id):
                     }, {
                         #"param": "Get all Plots for Study",
                         #"current_value": True
-                        "param": "The level of data to get for matching Studies", "current_value": "Full"
+                        "param": "The level of data to get for matching Studies", 
+                        "current_value": "Full"
 
                     }, {
                         "param": "ST Search Studies",
