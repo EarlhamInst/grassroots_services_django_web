@@ -25,9 +25,9 @@
         <h2 id="title">Plot Images</h2>
 
         <p id="description"><br/>Study:
-            <a href="/fieldtrial/study/{{ study_id }}" target="_blank">{{ study_name }}</a>
+            <a href="/fieldtrial/study/{{ study_id }}" target="_blank" class="update_link">{{ study_name }}</a>
             &nbsp;&nbsp;&nbsp;&nbsp;
-            <a href="/fieldtrial/plots/{{ study_id }}">Back to the plots</a>
+            <a href="/fieldtrial/plots/{{ study_id }}" class="update_link">Back to the plots</a>
         </p>
 
         {% if plot_found %}
@@ -46,3 +46,14 @@
     </div>
 </section>
 {% endblock %}
+
+
+
+<script>
+	var links = document.getElementsByClassName('update_link');
+
+	Array.from(links).forEach(link => {
+	  link.href = root_dir + link.href;
+	  //link.innerHTML = href.replace('http://', '');
+	});
+</script>
