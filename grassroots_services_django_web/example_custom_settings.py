@@ -54,3 +54,7 @@ CHATBOT = {
 #   python -c "import secrets; print(secrets.token_urlsafe(32))"
 # Keep the real keys out of git. Several keys can be listed, e.g. to rotate them.
 PHOTO_RECEIVER_API_KEYS = []
+
+# The path that this site is served under, e.g. "/" or "/dev/" behind a proxy.
+# It must start and end with "/". It sets the javascript variable root_dir.
+ROOT_DIR = "/"

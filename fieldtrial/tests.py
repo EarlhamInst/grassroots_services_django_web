@@ -370,3 +370,32 @@ class PlotLinkTests(SimpleTestCase):
         with mock.patch.object(chat_data, "_load_study", return_value=(self.STUDY, study, None)):
             result = chat_data.plot_data(self.STUDY)
         self.assertEqual(result["plots"][0]["link"], f"[Plot 5](/fieldtrial/plots/{self.STUDY}/{self.PLOT}/images)")
+
+
+class PlotImagesRootDirTests(SimpleTestCase):
+    '''
+    The study and "Back to the plots" links on the single_plot_images page
+    must start with settings.ROOT_DIR so that they work when the site is not
+    served from /.
+    '''
+
+    STUDY_ID = "603e290902700f3758557214"
+
+    def _get(self, root_dir):
+        from . import views
+
+        plot_json = json.dumps({"results": [{"results": [{"data": {"so:name": "Test study", "plots": []}}]}]})
+
+        with override_settings(ROOT_DIR=root_dir), \
+                mock.patch.object(views, "get_plot", return_value=plot_json):
+            response = self.client.get(f"/fieldtrial/plots/{self.STUDY_ID}/1/images")
+
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def test_links_use_root_dir(self):
+        for root_dir in ["/", "/dev/"]:
+            with self.subTest(root_dir=root_dir):
+                html = self._get(root_dir)
+                self.assertIn(f'href="{root_dir}fieldtrial/study/{self.STUDY_ID}"', html)
+                self.assertIn(f'href="{root_dir}fieldtrial/plots/{self.STUDY_ID}"', html)

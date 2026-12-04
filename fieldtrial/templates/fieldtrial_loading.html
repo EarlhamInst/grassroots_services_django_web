@@ -105,7 +105,7 @@
         <script type="text/javascript">
             $(document).ready(function () {
                 $('#plots').html('<img src="{% static 'images/ajax-loader.gif' %}"/>');
-                window.location.href = root_dir + "fieldtrial/all";
+                window.location.href = "{{ root_dir|escapejs }}fieldtrial/all";
             });
 
         </script>

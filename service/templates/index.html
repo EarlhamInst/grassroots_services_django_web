@@ -141,7 +141,7 @@
             $(document).ready(function () {
                 // populateService('BlastN service');
                 $.ajax({
-                    url: root_dir + "service/{{ private | safe }}ajax/get_all_services/",
+                    url: "{{ root_dir|escapejs }}service/{{ private | safe }}ajax/get_all_services/",
                     type: "GET",
                     success:
                         function (data) {

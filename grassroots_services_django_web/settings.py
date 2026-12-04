@@ -82,6 +82,7 @@ TEMPLATES = [
                 'django.template.context_processors.request',
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
+                'grassroots_services_django_web.context_processors.root_dir',
             ],
         },
     },
@@ -143,6 +144,10 @@ STATIC_ROOT = "/opt/apache/htdocs/static/"
 
 # The web address to access the static files
 STATIC_URL = '/static/'
+
+# The path that this site is served under, e.g. "/" or "/dev/". It must start
+# and end with "/". The templates use it to set the javascript variable root_dir.
+ROOT_DIR = "/"
 
 # general location to search for static files 
 STATICFILES_DIRS = [

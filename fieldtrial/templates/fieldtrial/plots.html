@@ -407,8 +407,8 @@
                 b.style.display = single ? 'none' : '';
             });
 
-            document.getElementById('pic-grid-link').href = root_dir +
-                '/fieldtrial/plots/{{ plot_id|urlencode }}/' + encodeURIComponent(plotId) + '/images';
+            document.getElementById('pic-grid-link').href =
+                '{{ root_dir|escapejs }}fieldtrial/plots/{{ plot_id|urlencode }}/' + encodeURIComponent(plotId) + '/images';
 
             document.getElementById('plot-images-section').style.display = 'block';
             this.show(0);
