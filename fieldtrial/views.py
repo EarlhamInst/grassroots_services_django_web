@@ -69,92 +69,97 @@ def single_study(request, study_id):
     print (settings)
     study = get_study(study_id)
     result_json = json.loads (study)
-    study_json = result_json ['results'][0]['results'][0]['data']
     
-    if  "phenotypes" in study_json: 
-        phenotypes = study_json ['phenotypes']  # for CSV file
-    if  'plots' in study_json: 
-        plot_array = study_json ['plots']       # for CSV 
-    if  'treatment_factors' in study_json:
-        treatment_factors = study_json ['treatment_factors'] # for CSV
+    
+    study_json = get_study_from_json (result_json)
+    
+    if study_json:
+        if  "phenotypes" in study_json: 
+            phenotypes = study_json ['phenotypes']  # for CSV file
+        if  'plots' in study_json: 
+            plot_array = study_json ['plots']       # for CSV 
+        if  'treatment_factors' in study_json:
+            treatment_factors = study_json ['treatment_factors'] # for CSV
 
-    full_path = base_url + request.get_full_path ()
-    full_path = full_path.replace ("//", "/")
-    print ("full path: ", full_path)
+        full_path = base_url + request.get_full_path ()
+        full_path = full_path.replace ("//", "/")
+        print ("full path: ", full_path)
+        
+        ft_id         = study_json['parent_field_trial']['_id']['$oid']
+        individual_id = study_json['_id']['$oid']
+        
+        N_t=0
+        counters=[]
+        flag=False
+        ## number of treatment factors
+        if treatment_factors:
+            #print(len(study_json['treatment_factors']))
+            N_t = len(treatment_factors)
+            value1 = treatment_factors
+        
+            #values per treatment. create array for nested for loop 
+            for i in range(N_t):
+                ranges=range(len(value1[i]['values']))
+                counters.append (ranges)
+                flag=True
     
-    ft_id         = study_json['parent_field_trial']['_id']['$oid']
-    individual_id = study_json['_id']['$oid']
-    
-    N_t=0
-    counters=[]
-    flag=False
-    ## number of treatment factors
-    if treatment_factors:
-        #print(len(study_json['treatment_factors']))
-        N_t = len(treatment_factors)
-        value1 = treatment_factors
-    
-        #values per treatment. create array for nested for loop 
-        for i in range(N_t):
-            ranges=range(len(value1[i]['values']))
-            counters.append (ranges)
-            flag=True
-   
-    ## create CSV file /filedownload/Files for link grassroots.tools/download/ID 
-    if phenotypes: 
-        create_CSV(plot_array, phenotypes, treatment_factors, study_id)
+        ## create CSV file /filedownload/Files for link grassroots.tools/download/ID 
+        if phenotypes: 
+            create_CSV(plot_array, phenotypes, treatment_factors, study_id)
 
-    ### replace 'study' for 'plots' to create the link to the plots in given study ###
-    full_path_plots=full_path.replace('study', 'plots')
-    print ("full path plots 1: ", full_path_plots)
+        ### replace 'study' for 'plots' to create the link to the plots in given study ###
+        full_path_plots=full_path.replace('study', 'plots')
+        print ("full path plots 1: ", full_path_plots)
 
-    full_path_plots=full_path_plots.replace("http://127.0.0.1:8000", base_url)
-    print ("full path plots 2: ", full_path_plots)
-    
-    ### link for field trial name replace indiviual id for id of the field trial ###
-    field_trial_link=full_path.replace('study/', '')
-    field_trial_link=field_trial_link.replace(individual_id, ft_id)
-    field_trial_link=field_trial_link.replace("http://127.0.0.1:8000", base_url)
+        full_path_plots=full_path_plots.replace("http://127.0.0.1:8000", base_url)
+        print ("full path plots 2: ", full_path_plots)
+        
+        ### link for field trial name replace indiviual id for id of the field trial ###
+        field_trial_link=full_path.replace('study/', '')
+        field_trial_link=field_trial_link.replace(individual_id, ft_id)
+        field_trial_link=field_trial_link.replace("http://127.0.0.1:8000", base_url)
 
-    ## FIND IMAGES FOR CAROUSEL 
-    ##local_base_path = "/home/daniel/Applications/apache/htdocs/TEST"
-    #web_base_url="https://grassroots.tools/newbeta/media"
-    
-    imageUrls = []
+        ## FIND IMAGES FOR CAROUSEL 
+        ##local_base_path = "/home/daniel/Applications/apache/htdocs/TEST"
+        #web_base_url="https://grassroots.tools/newbeta/media"
+        
+        imageUrls = []
 
-    for plot in plot_array:
-        if plot.get('rows') and plot['rows'][0].get('study_index'):
-            study_index = plot['rows'][0]['study_index']  # Extract study_index from the first row
-            #print(study_index)
-            plot_dir = f"{local_base_path}{study_id}/plot_{study_index}"
-            web_plot_dir = f"{web_base_url}{study_id}/plot_{study_index}"            
-            plot_images = list_image_files(web_plot_dir, plot_dir)
-            imageUrls.extend(plot_images)
-    
-    #imageUrls = [
-    #    'http://127.0.0.1:2000/TEST/64b6449ad6500621c01c65e2/plot_1/photo_plot_1_2024_02_09.jpg',
-    #    'http://127.0.0.1:2000/TEST/64b6449ad6500621c01c65e2/plot_2/photo_plot_2_2024_02_14.jpg'
-    #]
-    #imageUrls = [
-    #    'https://grassroots.tools/beta/field_trial_data/APItest/64f1e4e77c486e019b4e3017/photo_plot_1_2024_02_09.jpg',
-    #    'https://grassroots.tools/beta/field_trial_data/APItest/64f1e4e77c486e019b4e3017/photo_plot_1_2024_02_13.jpg',
-    #    'https://grassroots.tools/beta/field_trial_data/APItest/64f1e4e77c486e019b4e3017/photo_plot_2_2024_02_09.jpg',
-    #]
-    ##imageUrls = []
-	
-    print ("full path plots 3: ", full_path_plots)
-    print ("base_url: ", base_url)
+        for plot in plot_array:
+            if plot.get('rows') and plot['rows'][0].get('study_index'):
+                study_index = plot['rows'][0]['study_index']  # Extract study_index from the first row
+                #print(study_index)
+                plot_dir = f"{local_base_path}{study_id}/plot_{study_index}"
+                web_plot_dir = f"{web_base_url}{study_id}/plot_{study_index}"            
+                plot_images = list_image_files(web_plot_dir, plot_dir)
+                imageUrls.extend(plot_images)
+        
+        #imageUrls = [
+        #    'http://127.0.0.1:2000/TEST/64b6449ad6500621c01c65e2/plot_1/photo_plot_1_2024_02_09.jpg',
+        #    'http://127.0.0.1:2000/TEST/64b6449ad6500621c01c65e2/plot_2/photo_plot_2_2024_02_14.jpg'
+        #]
+        #imageUrls = [
+        #    'https://grassroots.tools/beta/field_trial_data/APItest/64f1e4e77c486e019b4e3017/photo_plot_1_2024_02_09.jpg',
+        #    'https://grassroots.tools/beta/field_trial_data/APItest/64f1e4e77c486e019b4e3017/photo_plot_1_2024_02_13.jpg',
+        #    'https://grassroots.tools/beta/field_trial_data/APItest/64f1e4e77c486e019b4e3017/photo_plot_2_2024_02_09.jpg',
+        #]
+        ##imageUrls = []
+        
+        print ("full path plots 3: ", full_path_plots)
+        print ("base_url: ", base_url)
 
-    #return render(request, 'study.html', {'data': study, 'study_json': study_json, 'type': 'Grassroots:Study', 'path_plots':full_path_plots, 'ft_path':field_trial_link, 'N_treatments':range(N_t), 'counters':counters, 'flag':flag} )
+        #return render(request, 'study.html', {'data': study, 'study_json': study_json, 'type': 'Grassroots:Study', 'path_plots':full_path_plots, 'ft_path':field_trial_link, 'N_treatments':range(N_t), 'counters':counters, 'flag':flag} )
     return render(request, 'fieldtrial/study.html', {'data': study, 
-                                                     'study_json': study_json, 
-                                                     'type': 'Grassroots:Study', 
-                                                     'path_plots':full_path_plots, 
-                                                     'ft_path':field_trial_link, 
-                                                     'N_treatments':range(N_t), 
-                                                     'counters':counters, 
-                                                     'flag':flag, 
-                                                     'imageUrls':imageUrls } )
+                                                    'study_json': study_json, 
+                                                    'type': 'Grassroots:Study', 
+                                                    'path_plots':full_path_plots, 
+                                                    'ft_path':field_trial_link, 
+                                                    'N_treatments':range(N_t), 
+                                                    'counters':counters, 
+                                                    'flag':flag, 
+                                                    'imageUrls':imageUrls } )
+
+
 def list_image_files(base_url, directory_path):
     """
     Generate web-accessible URLs for image files in a specified directory.
@@ -183,83 +188,84 @@ def single_plot(request, plot_id):
     res_json = json.loads(plot)
     
     
-    study_data = res_json ['results'][0]['results'][0]['data']
+    study_data = get_study_from_json (res_json)
 
-    study_name = study_data ['so:name']
-    plot_array = study_data ['plots']     
-    treatment_factors = study_data ['treatment_factors']
+    if study_data:
+        study_name = study_data ['so:name']
+        plot_array = study_data ['plots']     
+        treatment_factors = study_data ['treatment_factors']
 
-    total_rows    = study_data ['num_rows']
-    total_columns = study_data ['num_columns']
+        total_rows    = study_data ['num_rows']
+        total_columns = study_data ['num_columns']
 
 
-    if  'phenotypes' in study_data:
-        phenotypes = study_data ['phenotypes']  #
-        dictTraits = dict_phenotypes(phenotypes, plot_array)  # dictionary to fill dropdown menu
-        default_name = list(dictTraits.keys())[0]             # select first phenotype as default
-    else:
-        dictTraits = {'No Data':'No data'}  #
-        phenotypes = {'No Data': 'No Data'}
-        default_name = list(dictTraits.keys())[0]       
+        if  'phenotypes' in study_data:
+            phenotypes = study_data ['phenotypes']  #
+            dictTraits = dict_phenotypes(phenotypes, plot_array)  # dictionary to fill dropdown menu
+            default_name = list(dictTraits.keys())[0]             # select first phenotype as default
+        else:
+            dictTraits = {'No Data':'No data'}  #
+            phenotypes = {'No Data': 'No Data'}
+            default_name = list(dictTraits.keys())[0]       
 
-   
-    print("Default phenotype: ", default_name )
-
-    if 'singlePhenotype' in request.GET:
-        selected_phenotype = request.GET['singlePhenotype']
-    else:
-        selected_phenotype = default_name
-
-    matrices   = numpy_data(plot_array, phenotypes, selected_phenotype, total_rows, total_columns)
-
-    if ((matrices != None) and (len (matrices) == 7)):        
-        row     = matrices[0]
-        column  = matrices[1]
-        row_raw = matrices[2]
-        row_acc = matrices[3]
-        traitName = matrices[4]
-        units     = matrices[5]
-        plotID    = matrices[6]
-
-        plotIDs      =  plotID.reshape(row,column)
-        accession    = row_acc.reshape(row,column)
-       #plotlyMatrix = row_raw.reshape(row,column) #reshape in plotly_div()
-        static    = row_raw.reshape(row,column)
     
-        treatment=[]
-        if ( len(treatment_factors)>0):
-              treatment = treatments(plot_array, row, column)
+        print("Default phenotype: ", default_name )
 
-         # Generate the observation dates matrix
-        dates = observation_dates(plot_array, row, column, selected_phenotype)
-        #print ("dates__________", dates)
-        # Check if all dates are "N/A"
-        if np.all(dates == "N/A"):
-            dates = []  # Empty list if all dates are "N/A"
+        if 'singlePhenotype' in request.GET:
+            selected_phenotype = request.GET['singlePhenotype']
+        else:
+            selected_phenotype = default_name
 
-        create_CSV(plot_array, phenotypes, treatment_factors, plot_id)
-        plot_div = plotly_plot(row_raw, accession, traitName, units, plotIDs, treatment, dates)
-    else:
-      plot_div = ""  	
-    	
-    	
-    data = plot
-    imageUrls = []
-    ## FIND IMAGES FOR CAROUSEL 
-    #####local_base_path = "/home/daniel/Applications/apache/htdocs/TEST"
-    ##web_base_url="https://grassroots.tools/newbeta/media"
-    for plot in plot_array:
-        if plot.get('rows') and plot['rows'][0].get('study_index'):
-            study_index = plot['rows'][0]['study_index']  # Extract study_index from the first row
-            #print(study_index)
-            plot_dir = f"{local_base_path}{plot_id}/plot_{study_index}"
-            web_plot_dir = f"{web_base_url}{plot_id}/plot_{study_index}"            
-            plot_images = list_image_files(web_plot_dir, plot_dir)
-            imageUrls.extend(plot_images)
-    #print("Image URLs: ", imageUrls)
+        matrices   = numpy_data(plot_array, phenotypes, selected_phenotype, total_rows, total_columns)
 
-    #return render(request, 'plots.html', {'data': data, 'plot_id': plot_id, 'study_name': study_name, 
-    #    'plot_div': plot_div, 'dictTraits':dictTraits, 'imageUrls':imageUrls})
+        if ((matrices != None) and (len (matrices) == 7)):        
+            row     = matrices[0]
+            column  = matrices[1]
+            row_raw = matrices[2]
+            row_acc = matrices[3]
+            traitName = matrices[4]
+            units     = matrices[5]
+            plotID    = matrices[6]
+
+            plotIDs      =  plotID.reshape(row,column)
+            accession    = row_acc.reshape(row,column)
+        #plotlyMatrix = row_raw.reshape(row,column) #reshape in plotly_div()
+            static    = row_raw.reshape(row,column)
+        
+            treatment=[]
+            if ( len(treatment_factors)>0):
+                treatment = treatments(plot_array, row, column)
+
+            # Generate the observation dates matrix
+            dates = observation_dates(plot_array, row, column, selected_phenotype)
+            #print ("dates__________", dates)
+            # Check if all dates are "N/A"
+            if np.all(dates == "N/A"):
+                dates = []  # Empty list if all dates are "N/A"
+
+            create_CSV(plot_array, phenotypes, treatment_factors, plot_id)
+            plot_div = plotly_plot(row_raw, accession, traitName, units, plotIDs, treatment, dates)
+        else:
+            plot_div = ""  	
+            
+            
+        data = plot
+        imageUrls = []
+        ## FIND IMAGES FOR CAROUSEL 
+        #####local_base_path = "/home/daniel/Applications/apache/htdocs/TEST"
+        ##web_base_url="https://grassroots.tools/newbeta/media"
+        for plot in plot_array:
+            if plot.get('rows') and plot['rows'][0].get('study_index'):
+                study_index = plot['rows'][0]['study_index']  # Extract study_index from the first row
+                #print(study_index)
+                plot_dir = f"{local_base_path}{plot_id}/plot_{study_index}"
+                web_plot_dir = f"{web_base_url}{plot_id}/plot_{study_index}"            
+                plot_images = list_image_files(web_plot_dir, plot_dir)
+                imageUrls.extend(plot_images)
+        #print("Image URLs: ", imageUrls)
+
+        #return render(request, 'plots.html', {'data': data, 'plot_id': plot_id, 'study_name': study_name, 
+        #    'plot_div': plot_div, 'dictTraits':dictTraits, 'imageUrls':imageUrls})
     return render(request, 'fieldtrial/plots.html', {'data': data, 'plot_id': plot_id, 'study_name': study_name, 
         'plot_div': plot_div, 'dictTraits':dictTraits, 'imageUrls':imageUrls})
 
@@ -336,13 +342,14 @@ def single_plot_images(request, study_id, plot_ref):
     plot_json = json.loads(get_plot(study_id))
     study_name = ''
     plot = None
+    study_data = get_study_from_json (plot_json)
 
-    try:
-        study_data = plot_json['results'][0]['results'][0]['data']
-        study_name = study_data.get('so:name', '')
-        plot = find_plot(study_data.get('plots') or [], plot_ref)
-    except (KeyError, IndexError, TypeError):
-        study_data = None
+    if study_data:
+        try:
+            study_name = study_data.get('so:name', '')
+            plot = find_plot(study_data.get('plots') or [], plot_ref)
+        except (KeyError, IndexError, TypeError):
+            study_data = None
 
     images = []
     details = {}
@@ -378,7 +385,17 @@ def search_fieldtrial(request):
     return HttpResponse(response_json)
 
 
+'''
+Get the Study JSON from a Grassroots response
+'''
+def get_study_from_json (response_json):
+    study_json = None
+    try:
+        study_json = response_json['results'][0]['results'][0]['data']
+    except (KeyError, IndexError, TypeError):
+        study_json = None
 
+    return study_json
 
 '''
 Natural language chatbot over the field trial data
