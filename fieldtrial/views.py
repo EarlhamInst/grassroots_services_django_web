@@ -271,7 +271,7 @@ def single_plot(request, plot_id):
 
         #return render(request, 'plots.html', {'data': data, 'plot_id': plot_id, 'study_name': study_name, 
         #    'plot_div': plot_div, 'dictTraits':dictTraits, 'imageUrls':imageUrls})
-    return render(request, 'fieldtrial/plots.html', {'data': study_data, 'plot_id': plot_id, 'study_name': study_name, 
+    return render(request, 'fieldtrial/plots.html', {'data': json.dumps(study_data), 'plot_id': plot_id, 'study_name': study_name, 
             'plot_div': plot_div, 'dictTraits':dictTraits, 'imageUrls':imageUrls})
 
     
