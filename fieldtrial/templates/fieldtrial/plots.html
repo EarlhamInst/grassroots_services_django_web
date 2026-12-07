@@ -293,7 +293,7 @@
             let plots = [];
 
             try {
-                plots = studyJson['results'][0]['results'][0]['data']['plots'] || [];
+                plots = studyJson ['plots'] || [];
             } catch (e) {
                 plots = [];
             }
