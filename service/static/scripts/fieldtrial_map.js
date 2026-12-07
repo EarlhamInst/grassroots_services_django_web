@@ -1972,46 +1972,27 @@ let allPhenotypes = [];
 /**
  * Create Plots table
  *
- * @param {JSON} experimental_area_json - Study JSON.
+ * @param {JSON} study_json - Study JSON.
  */
-function LoadTable(experimental_area_json) {
+function LoadTable(study_json) {
     $('#control').show();
     //console.log(JSON.stringify(experimental_area_json)); / very long, it crashes browser debugger**!!
-    var jsonArray = experimental_area_json['results'][0]['results'];
+    //var jsonArray = experimental_area_json['results'][0]['results'];
 
-    default_length = SafePrint(jsonArray[0]['data']['plot_length']);
-    default_width = SafePrint(jsonArray[0]['data']['plot_width']);
-    default_design = SafePrint(jsonArray[0]['data']['study_design']);
-    default_sowing_date = SafePrint(jsonArray[0]['data']['sowing_date']);
-    default_harvest_date = SafePrint(jsonArray[0]['data']['harvest_date']);
+    default_length = SafePrint (study_json ['plot_length']);
+    default_width = SafePrint (study_json ['plot_width']);
+    default_design = SafePrint (study_json ['study_design']);
+    default_sowing_date = SafePrint (study_json ['sowing_date']);
+    default_harvest_date = SafePrint (study_json ['harvest_date']);
 
     // console.log(">>>>>>>>>>>>"+default_sowing_date);
     var filtered_data = [];
     jQuery('#status').html('');
     var fieldTrialName = '';
     var team = '';
-    
-    for (i = 0; i < jsonArray.length; i++) {
-        let exp_area = jsonArray[i]['data'];
-        // generate the plots table content
-        let plots_table = GeneratePlotsForExperimentalArea(exp_area);
-        $('#plots').html(plots_table);
-        /*
-                        for (j = 0; j < exp_areas_array.length; j++) {
-                            let address = exp_areas_array [j]['address'];
 
-                            if (address != undefined) {
-
-                                fieldTrialName = jsonArray [i]['data']['so:name'];
-                                team = jsonArray [i]['data']['team'];
-                                if (address ['address']['location']['centre'] != undefined) {
-                                    filtered_data.push (exp_areas_array [j]);
-                                }
-                            }
-                        }
-        */
-    }
-    // console.log(JSON.stringify(plotsHTMLArray));
+    let plots_table = GeneratePlotsForExperimentalArea (study_json);
+    $('#plots').html (plots_table);
 
 }
 
