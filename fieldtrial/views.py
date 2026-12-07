@@ -186,7 +186,8 @@ One study's plots page request
 def single_plot(request, plot_id):
     plot = get_plot(plot_id)
     res_json = json.loads(plot)
-    
+    study_name = None
+
     
     study_data = get_study_from_json (res_json)
 
@@ -266,8 +267,11 @@ def single_plot(request, plot_id):
 
         #return render(request, 'plots.html', {'data': data, 'plot_id': plot_id, 'study_name': study_name, 
         #    'plot_div': plot_div, 'dictTraits':dictTraits, 'imageUrls':imageUrls})
-    return render(request, 'fieldtrial/plots.html', {'data': study_data, 'plot_id': plot_id, 'study_name': study_name, 
-        'plot_div': plot_div, 'dictTraits':dictTraits, 'imageUrls':imageUrls})
+        return render(request, 'fieldtrial/plots.html', {'data': study_data, 'plot_id': plot_id, 'study_name': study_name, 
+            'plot_div': plot_div, 'dictTraits':dictTraits, 'imageUrls':imageUrls})
+    else:
+        return render (request, 'fieldtrial/error.html')
+    
 
 def get_plot_images(plot, image_name):
     """
