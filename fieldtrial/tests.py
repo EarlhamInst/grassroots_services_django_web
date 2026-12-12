@@ -399,3 +399,32 @@ class PlotImagesRootDirTests(SimpleTestCase):
                 html = self._get(root_dir)
                 self.assertIn(f'href="{root_dir}fieldtrial/study/{self.STUDY_ID}"', html)
                 self.assertIn(f'href="{root_dir}fieldtrial/plots/{self.STUDY_ID}"', html)
+
+
+class TableStoreTests(SimpleTestCase):
+    TABLE = ("| Accession | Mean (t/ha) | n |\n|---|---:|---:|\n| Siskin | 6.12 | 18 |\n| Xi19 | 5.81 | 18 |\n\n"
+             "*Grain yield (t/ha): all 2 groups, highest mean first. n is the number of recorded values.*")
+
+    def _store(self):
+        from .chatbot import TableStore
+        from .chat_data import DISPLAY_TABLES_KEY
+        store = TableStore()
+        seen = json.loads(store.take_tables(json.dumps({"summaries": [], DISPLAY_TABLES_KEY: [self.TABLE]})))
+        return store, seen
+
+    def test_tables_are_swapped_for_placeholders(self):
+        store, seen = self._store()
+        self.assertNotIn("_display_tables", seen)
+        self.assertEqual(seen["answer_tables"]["placeholders"], ["[[TABLE_1]]"])
+
+    def test_placeholder_is_filled_and_repeated_rows_dropped(self):
+        store, _ = self._store()
+        reply = store.fill("Top yields:\n- **Siskin**: 6.12 t/ha\n- Xi19 with 5.81\n[[TABLE_1]]\nSiskin leads.")
+        self.assertIn("| Siskin | 6.12 | 18 |", reply)
+        self.assertNotIn("- **Siskin**", reply)
+        self.assertNotIn("- Xi19", reply)
+        self.assertTrue(reply.endswith("Siskin leads."))
+
+    def test_unknown_placeholder_is_removed(self):
+        store, _ = self._store()
+        self.assertEqual(store.fill("See [[TABLE_9]] here").strip(), "See  here".strip())

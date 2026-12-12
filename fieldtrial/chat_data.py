@@ -30,6 +30,10 @@ STATO_KEYS = {
 }
 
 
+# Key of the ready-made Markdown tables in a tool result; the chatbot swaps them for placeholders
+DISPLAY_TABLES_KEY = "_display_tables"
+
+
 class ChatDataError(Exception):
     pass
 
@@ -138,6 +142,21 @@ def _study_brief(study):
     })
 
 
+# Search results list only what is needed to pick studies and list them in an answer: the
+# model tends to repeat every field it is given, and each extra token is slow on a local
+# model. get_study_overview gives the rest (programme, PI, field trial, plots).
+_SEARCH_BRIEF_KEYS = ("study_id", "name", "crop", "harvest_year", "location", "link")
+SEARCH_DESCRIPTION_CHARS = 100
+
+
+def _search_brief(study):
+    brief = {k: v for k, v in _study_brief(study).items() if k in _SEARCH_BRIEF_KEYS}
+    description = _short(study.get("so:description"), SEARCH_DESCRIPTION_CHARS)
+    if description:
+        brief["description"] = description
+    return brief
+
+
 # Keep tool results well inside a small model's context window (16K tokens is ~50K chars
 # for the whole conversation)
 MAX_LIST_CHARS = 16000
@@ -204,7 +223,7 @@ def search_studies(keywords="", max_results=10, crop=None, location=None, harves
         studies = sorted(studies, key=name_rank)   # stable: ties keep backend order
 
     max_results = max(1, min(int(max_results), 100))
-    briefs = _fit([_study_brief(st) for st in studies[:max_results]], MAX_LIST_CHARS)
+    briefs = _fit([_search_brief(st) for st in studies[:max_results]], MAX_LIST_CHARS)
     filters = _drop_empty({"crop": crop, "location": location, "harvest_year": harvest_year})
     result = {
         "query": keywords,
@@ -252,6 +271,12 @@ def resolve_study(study):
         return study.lower(), None
     if not study:
         raise ChatDataError("No study given. Pass a study id or study name.")
+
+    # An exact name is found in the cached list of all studies, without a keyword search
+    exact_ids = {_oid(s) for s in _all_studies_metadata() if _norm(s.get("so:name")) == _norm(study)}
+    exact_ids.discard(None)
+    if len(exact_ids) == 1:
+        return exact_ids.pop(), None
 
     results = search_studies(study, 25)["studies"]
     exact = [s for s in results if _norm(s.get("name")) == _norm(study)]
@@ -534,7 +559,7 @@ def _numeric(values):
     return out
 
 
-def _group_rows(study, variable, group_by, labels, limit):
+def _group_rows(study, variable, group_by, labels, limit, order="highest"):
     groups = {}
     for rec in _iter_rows(study):
         if not _has_treatment(rec, labels):
@@ -570,22 +595,93 @@ def _group_rows(study, variable, group_by, labels, limit):
                 counts[str(v)] = counts.get(str(v), 0) + 1
             rows.append({"group": key, "n": len(values), "value_counts": counts})
 
-    rows.sort(key=lambda r: r.get("mean", float("-inf")), reverse=True)
+    # Numeric groups first, by mean in the requested order; non-numeric groups last
+    numeric = sorted((r for r in rows if "mean" in r), key=lambda r: r["mean"], reverse=(order != "lowest"))
+    rows = numeric + [r for r in rows if "mean" not in r]
     info = _phenotype_info(variable, (study.get("phenotypes") or {}).get(variable))
     info.pop("statistics", None)   # study-wide statistics would be misleading next to filtered groups
-    result = {"phenotype": info, "group_count": len(rows), "groups": rows[:limit]}
+    result = {"phenotype": info, "group_count": len(rows),
+              "order": "lowest mean first" if order == "lowest" else "highest mean first",
+              "groups": rows[:limit]}
     if not rows:
         result["note"] = NO_VALUES_NOTE
     if len(rows) > limit:
-        result["groups_truncated"] = True
+        result["groups_shown"] = limit
+        result["note"] = (f"Only the {limit} groups with the {'lowest' if order == 'lowest' else 'highest'} "
+                          f"means of {len(rows)} are shown.")
     return result
 
 
-def phenotype_summary(study, phenotype, group_by="accession", treatment=None):
+_GROUP_HEADINGS = {"accession": "Accession", "treatment": "Treatment",
+                   "accession_and_treatment": "Accession | treatment", "none": "Plots"}
+
+
+def _fmt(value):
+    if not isinstance(value, (int, float)):
+        return str(value)
+    return f"{value:.2f}" if abs(value) >= 1 else f"{value:.3g}"
+
+
+def _cell(text):
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def summary_table(summary, group_by):
+    """A ready-made Markdown table of a _group_rows summary, for the chatbot to put in its
+    answer as it is, so the model never has to copy the numbers (slow on a local model, and
+    a chance to get them wrong)."""
+    groups = [g for g in summary.get("groups") or [] if "mean" in g]
+    if not groups:
+        return None
+    info = summary.get("phenotype") or {}
+    unit = info.get("unit")
+    lines = [f"| {_GROUP_HEADINGS.get(group_by, 'Group')} | Mean{f' ({_cell(unit)})' if unit else ''} | n |",
+             "|---|---:|---:|"]
+    lines += [f"| {_cell(g['group'])} | {_fmt(g['mean'])} | {g['n']} |" for g in groups]
+    what = info.get("trait") or info.get("variable") or "values"
+    total = summary.get("group_count", len(groups))
+    order = "lowest" if summary.get("order", "").startswith("lowest") else "highest"
+    shown = f"top {len(groups)} of {total}" if total > len(groups) else f"all {total}"
+    lines.append("")
+    lines.append(f"*{_cell(what)}{f' ({_cell(unit)})' if unit else ''}: {shown} groups, {order} mean first. "
+                 f"n is the number of recorded values.*")
+    return "\n".join(lines)
+
+
+SUMMARY_DEFAULT_LIMIT = 10
+SUMMARY_MAX_LIMIT = 150
+
+
+def _recorded_counts(study, variables):
+    counts = {v: 0 for v in variables}
+    for rec in _iter_rows(study):
+        for v in variables:
+            counts[v] += len(rec["observations"].get(v, []))
+    return counts
+
+
+def phenotype_summary(study, phenotype, group_by="accession", treatment=None,
+                      limit=SUMMARY_DEFAULT_LIMIT, order="highest", all_variables=False):
+    """Per-group statistics for a phenotype, best first (or worst first with order="lowest").
+
+    Only the top `limit` groups are returned, with the total number of groups. When a trait
+    name matches several variables (e.g. yield at 85% and 100% dry matter), only the one with
+    the most recorded values is summarised unless all_variables is set; the others are listed
+    so the model can ask for one by name.
+    """
     study_id, study, note = _load_study(study)
     variables = _resolve_phenotypes(study, phenotype)
     labels = _resolve_treatment(study, treatment)
-    limit = 150 if len(variables) == 1 else 60
+    limit = max(1, min(int(limit or SUMMARY_DEFAULT_LIMIT), SUMMARY_MAX_LIMIT))
+    others = []
+    if len(variables) > 1 and not all_variables:
+        counts = _recorded_counts(study, variables)
+        chosen = max(variables, key=lambda v: counts[v])   # ties keep the study's order
+        others = [_drop_empty({k: _phenotype_info(v, (study.get("phenotypes") or {}).get(v)).get(k)
+                               for k in ("variable", "trait", "unit")})
+                  for v in variables if v != chosen]
+        variables = [chosen]
+    summaries = [_group_rows(study, v, group_by, labels, limit, order) for v in variables]
     return _drop_empty({
         "study_id": study_id,
         "study_name": study.get("so:name"),
@@ -593,7 +689,14 @@ def phenotype_summary(study, phenotype, group_by="accession", treatment=None):
         "treatment_filter": treatment,
         "group_by": group_by,
         "note_about_study": note,
-        "summaries": [_group_rows(study, v, group_by, labels, limit) for v in variables],
+        "summaries": summaries,
+        # Taken out by the chatbot before the model sees the result (see chatbot.TableStore)
+        DISPLAY_TABLES_KEY: [t for s in summaries if (t := summary_table(s, group_by))],
+        "other_matching_variables": others,
+        "note_about_variables": (
+            "Only the variable with the most recorded values was summarised. The others listed "
+            "match the same trait; summarise one by its variable name if the user asks for it."
+        ) if others else None,
     })
 
 

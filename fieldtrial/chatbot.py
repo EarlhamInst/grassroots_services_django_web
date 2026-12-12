@@ -40,7 +40,7 @@ from dataclasses import dataclass, field
 
 from django.conf import settings
 
-from .chat_data import plot_path, study_path, study_plots_path
+from .chat_data import DISPLAY_TABLES_KEY, plot_path, study_path, study_plots_path
 from .chat_tools import PAGE_TOOLS, describe_call, run_page_tool, tools_for
 
 logger = logging.getLogger(__name__)
@@ -119,7 +119,15 @@ range of values), call find_studies directly with the trait name (e.g. "harvest 
 use it only when asked which traits exist. Only give a min or max when the user asks for a range \
 of values.
 - For any ranking, "best"/"highest"/"lowest", average or comparison question, use \
-get_phenotype_summary and report group means. Do not rank from get_plot_data: it returns \
+get_phenotype_summary and report group means. Rankings are only meaningful within one study. If \
+the user hasn't named a study and isn't asking from a study page, don't pick one yourself: find the \
+studies that measured the trait and ask which one they mean, listing them.
+- Phenotype summaries come with ready-made tables, given as placeholders such as [[TABLE_1]] in \
+answer_tables. Answer a ranking or comparison by writing one short sentence naming the study and \
+the trait, then the placeholder alone on its own line, then at most one sentence on what stands out. \
+Never write the table or list its rows yourself: the placeholder is replaced with the full table, \
+which already gives the means, units, n and the total number of groups. Only write your own table \
+when the user asks for values the ready-made table doesn't have (e.g. min, max or sd). Do not rank from get_plot_data: it returns \
 individual plots and may be cut short. Use get_plot_data only when the user asks for individual \
 plot values.
 - If a tool returns an error, fix the call and make it again straight away (if it lists choices \
@@ -134,9 +142,11 @@ copy it exactly when you link to a plot, and never make up plot links.
 (get_phenotype_summary groups, or summary_of_matching_plots from get_plot_data).
 - Refer to people (curators, contacts, PIs) by name; don't guess their pronouns.
 - Never mention tool or function names to the user.
-- Keep answers concise and use Markdown tables for comparisons of more than a few items. When \
-listing more than 8 studies, give each study's link and harvest year only (no other columns), and \
-say how many there are in total."""
+- Keep answers concise and use Markdown tables for comparisons of more than a few items.
+- When listing studies, unless the user asked for other details, give a bulleted list with one \
+line per study, written as "- <link> (<harvest year>, <location>)", e.g. "- [<study name>]\
+(/fieldtrial/study/<id>) (<year>, <site>)". Give each study's link once, with no other columns \
+or sub-points. With more than 8 studies, leave out the location. Say how many studies there are in total."""
 
 ROUND_LIMIT_NOTE = ("You have used all the available tool calls for this question. Answer now "
                     "with what you have found, and say if the answer is incomplete.")
@@ -262,6 +272,69 @@ _TOOL_NAME_RE = re.compile(r"`?\b(" + "|".join(_TOOL_WORDS) + r")\b(?:\(\))?`?")
 def remove_tool_names(reply):
     '''Replace any tool names in the answer with plain words.'''
     return _TOOL_NAME_RE.sub(lambda m: _TOOL_WORDS[m.group(1)], reply)
+
+
+class TableStore:
+    '''Ready-made answer tables from tool results.
+
+    A tool result can carry Markdown tables under DISPLAY_TABLES_KEY. They are replaced with
+    placeholders such as [[TABLE_1]] before the model sees the result, and the placeholders the
+    model writes in its answer are replaced with the tables, so a slow local model doesn't spend
+    its time (and risk mistakes) copying numbers.'''
+
+    PLACEHOLDER_RE = re.compile(r"\[\[\s*TABLE_(\d+)\s*\]\]")
+
+    def __init__(self):
+        self.tables = {}
+
+    def take_tables(self, content):
+        '''Return content with any tables swapped for placeholders.'''
+        if DISPLAY_TABLES_KEY not in content:
+            return content
+        try:
+            data = json.loads(content)
+        except ValueError:
+            return content
+        tables = data.pop(DISPLAY_TABLES_KEY, None) if isinstance(data, dict) else None
+        if not tables:
+            return json.dumps(data, default=str) if isinstance(data, dict) else content
+        placeholders = []
+        for table in tables:
+            number = len(self.tables) + 1
+            self.tables[str(number)] = table
+            placeholders.append(f"[[TABLE_{number}]]")
+        data["answer_tables"] = {
+            "placeholders": placeholders,
+            "how_to_use": ("Each placeholder is a finished Markdown table of the summaries above, in the same "
+                           "order (group, mean with unit, n, and the total number of groups). To show one, write "
+                           "its placeholder alone on its own line, exactly as given. Don't write that table or "
+                           "list its rows yourself."),
+        }
+        return json.dumps(data, default=str)
+
+    LIST_LINE_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)]|\|)\s*")
+    ROW_GROUP_RE = re.compile(r"^\| (.+?) \| [^|]+ \| \d+ \|$", re.M)
+
+    def fill(self, reply):
+        used = [self.tables[n] for n in self.PLACEHOLDER_RE.findall(reply) if n in self.tables]
+        if not used:
+            return self.PLACEHOLDER_RE.sub("", reply)
+
+        # Small models sometimes list the rows as well as writing the placeholder: drop list or
+        # table lines the model wrote that name a group from an inserted table and give a number
+        groups = {_link_name(g) for t in used for g in self.ROW_GROUP_RE.findall(t)} - {"", "group", "accession"}
+        def repeats_a_row(line):
+            if not self.LIST_LINE_RE.match(line) or not re.search(r"\d", line):
+                return False
+            words = _link_name(line)
+            return any(re.search(rf"(?<!\w){re.escape(g)}(?!\w)", words) for g in groups)
+        lines = [line for line in reply.split("\n") if not repeats_a_row(line)]
+
+        def table(m):
+            found = self.tables.get(m.group(1))
+            return f"\n\n{found}\n\n" if found else ""
+        filled = self.PLACEHOLDER_RE.sub(table, "\n".join(lines))
+        return re.sub(r"\n{3,}", "\n\n", filled).strip()
 
 
 class StudyLinkChecker:
@@ -438,10 +511,11 @@ class Backend:
         page_study, page_view = page_context(page_study, page_view)
         state = self.start(history, system_prompt(page_study, page_view), tools_for(page_view))
         links = StudyLinkChecker(history)
+        tables = TableStore()
         for _ in range(self.config["MAX_TOOL_ROUNDS"]):
             step = yield from self.step(state)
             if not step.tool_calls:
-                yield {"type": "done", "reply": self._reply(step, links)}
+                yield {"type": "done", "reply": self._reply(step, links, tables)}
                 return
             if step.text:
                 yield {"type": "discard"}   # text before a tool call is not the answer
@@ -456,21 +530,24 @@ class Backend:
                     if action:
                         yield action   # the browser carries it out, e.g. highlights plots
                 links.add_tool_result(content)   # errors can list real candidate studies too
-                results.append((call, content, is_error))
+                results.append((call, tables.take_tables(content), is_error))
             self.add_tool_results(state, step, results)
 
         # Out of tool rounds: ask for a final answer without further tool calls
         self.add_round_limit_note(state)
         yield {"type": "status", "text": "Writing the answer…"}
         step = yield from self.step(state, final=True)
-        yield {"type": "done", "reply": self._reply(step, links)}
+        yield {"type": "done", "reply": self._reply(step, links, tables)}
 
     @staticmethod
-    def _reply(step, links):
+    def _reply(step, links, tables=None):
         text = (step.text or "").strip()
         if step.refused:
             return text or REFUSED
-        return remove_tool_names(links.check(text)) if text else NO_ANSWER
+        if not text:
+            return NO_ANSWER
+        text = remove_tool_names(links.check(text))
+        return tables.fill(text) if tables else text
 
 
 class _Messages(list):

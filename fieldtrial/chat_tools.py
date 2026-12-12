@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 STUDY_PARAM = {
     "type": "string",
     "description": ("The study id from a tool result, or the study's full name "
-                    '(e.g. "WGIN Diversity Rothamsted Harvest 2020").'),
+                    "as a tool result or the user gave it. Never guess a study the user did not mention."),
 }
 
 
@@ -36,8 +36,8 @@ TOOLS = [
             "first and can include loosely related studies; check each study's description. For questions "
             "about where, when or what crop, use the filters (with or without keywords): e.g. location "
             '"Rothamsted" and harvest_year 2020 with no keywords lists exactly the studies harvested there '
-            "that year. Returns id, name, crop, years, location, field trial, programme, PI, number of "
-            "plots and a Markdown link for each study."
+            "that year. Returns id, name, crop, harvest year, location, a short description and a Markdown "
+            "link for each study; get_study_overview gives a study's programme, PI and other details."
         ),
         "parameters": {
             "type": "object",
@@ -177,9 +177,11 @@ TOOLS = [
         "name": "get_phenotype_summary",
         "description": (
             "Summarise a measured trait in a study across plots: n, mean, min, max and sd per group, "
-            "sorted by mean (highest first). Use this for rankings, best/worst, averages and comparisons "
-            "of accessions or treatments. Accepts plain trait names; if a trait matches a few variables "
-            "(e.g. yield at 85% and 100% dry matter) each one is summarised."
+            "sorted by mean, highest first (or lowest first). Returns the top `limit` groups (default 10) "
+            "and the total number of groups. Use this for rankings, best/worst, averages and comparisons "
+            "of accessions or treatments. Accepts plain trait names; if a trait matches several variables "
+            "(e.g. yield at 85% and 100% dry matter) the one with the most values is summarised and the "
+            "others are listed."
         ),
         "parameters": {
             "type": "object",
@@ -200,12 +202,26 @@ TOOLS = [
                     "description": ('Only include plots with this treatment level, as a label or value, '
                                     'e.g. "N200" or "200kg N/ha".'),
                 },
+                "limit": {
+                    "type": "integer",
+                    "description": "How many groups to return (1-150, default 10). Use more only when asked for a full list.",
+                },
+                "order": {
+                    "type": "string",
+                    "enum": ["highest", "lowest"],
+                    "description": 'Return the highest means first (default) or the lowest, e.g. for "worst" or "least".',
+                },
+                "all_variables": {
+                    "type": "boolean",
+                    "description": "Summarise every variable the trait matches, not just the most recorded one (default false).",
+                },
             },
             "required": ["study", "phenotype"],
             "additionalProperties": False,
         },
         "handler": lambda args: chat_data.phenotype_summary(
-            args["study"], args["phenotype"], args.get("group_by") or "accession", args.get("treatment")),
+            args["study"], args["phenotype"], args.get("group_by") or "accession", args.get("treatment"),
+            args.get("limit") or 10, args.get("order") or "highest", bool(args.get("all_variables"))),
         "progress": lambda args: (
             f"Summarising {_quoted(args.get('phenotype'))}"
             + (f" at {args['treatment']}" if args.get("treatment") else "")),
@@ -322,7 +338,8 @@ _BY_NAME = {t["name"]: t for t in TOOLS + [t for tools in PAGE_TOOLS.values() fo
 # Hard limit on any single tool result sent to the model (~7K tokens)
 MAX_RESULT_CHARS = 24000
 
-_JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "array": list, "object": dict}
+_JSON_TYPES = {"string": str, "integer": int, "number": (int, float), "array": list, "object": dict,
+               "boolean": bool}
 
 
 def _validate(tool, args):
@@ -336,7 +353,9 @@ def _validate(tool, args):
         if spec is None:
             return f"Unknown argument '{key}'"
         expected = _JSON_TYPES.get(spec.get("type"))
-        if value is not None and expected and not (isinstance(value, expected) and not isinstance(value, bool)):
+        # bool is a subclass of int: accept it only where the schema asks for a boolean
+        is_bool_ok = isinstance(value, bool) == (spec.get("type") == "boolean")
+        if value is not None and expected and not (isinstance(value, expected) and is_bool_ok):
             return f"Argument '{key}' must be of type {spec['type']}"
     return None
 

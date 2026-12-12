@@ -180,6 +180,16 @@
             if (examples) examples.style.display = messages.length ? "none" : "";
         }
 
+        /* While an answer streams, hide the [[TABLE_n]] placeholders the server fills in with
+           ready-made tables in the final reply (chatbot.TableStore), including one that has only
+           partly arrived at the end of the text. */
+        var TABLE_PLACEHOLDER = /\[\[\s*TABLE_\d+\s*\]\]/g;
+        var PARTIAL_TABLE_PLACEHOLDER = /\[\[(?:\s*T(?:A(?:B(?:L(?:E(?:_\d*)?)?)?)?)?)?\s*\]?$/;
+
+        function hideTablePlaceholders(text) {
+            return text.replace(TABLE_PLACEHOLDER, "").replace(PARTIAL_TABLE_PLACEHOLDER, "");
+        }
+
         function setMarkdown(el, text) {
             if (window.marked && window.DOMPurify) {
                 el.innerHTML = window.DOMPurify.sanitize(window.marked.parse(text));
@@ -237,7 +247,7 @@
             function renderDraft() {
                 renderQueued = false;
                 var stick = nearBottom();
-                setMarkdown(answer, draft);
+                setMarkdown(answer, hideTablePlaceholders(draft));
                 if (stick) log.scrollTop = log.scrollHeight;
             }
 
